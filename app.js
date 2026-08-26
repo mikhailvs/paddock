@@ -27,7 +27,9 @@ if (location.search.includes('sim')) { // desktop testing: arrow keys walk, nois
 }
 
 // ---------- helpers ----------
-const L = f => S.origin ? toLocal(f.lat, f.lon, S.origin) : { x: 0, y: 0 };
+const frame = () => S.origin || (me && { lat: me.lat, lon: me.lon, bearing: 90 });
+const L = f => frame() ? toLocal(f.lat, f.lon, frame()) : { x: 0, y: 0 };
+let follow = true; // view tracks me until the user pans; double-tap re-enables
 const fmt = m => m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} m` : `${(m / 1000).toFixed(2)} km`;
 const fmtA = a => a < 10000 ? `${a.toFixed(0)} m²` : `${(a / 10000).toFixed(2)} ha`;
 const layer = () => S.layers[S.cur];
@@ -37,12 +39,12 @@ const toast = m => { $('readout').textContent = m; setTimeout(draw, 1500); };
 $('mark').onclick = async () => {
   if (acq) return place();
   if (!me) return toast('No GPS fix yet');
-  acq = { fixes: [me] };
+  acq = { fixes: [me], view: { ...view } }; view.scale = Math.max(view.scale, 20); follow = true;
   $('mark').textContent = 'Place'; $('mark').classList.add('on'); $('cancel').hidden = false;
   wakeOn(); draw();
 };
 async function wakeOn() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
-function endAcq() { acq = null; wake?.release(); wake = null; $('mark').textContent = 'Mark'; $('mark').classList.remove('on'); $('cancel').hidden = true; draw(); }
+function endAcq() { view.scale = acq.view.scale; acq = null; wake?.release(); wake = null; $('mark').textContent = 'Mark'; $('mark').classList.remove('on'); $('cancel').hidden = true; draw(); }
 $('cancel').onclick = endAcq;
 function place() {
   if (acq.fixes.length < 3) return toast('Hold still a few seconds');
@@ -115,12 +117,13 @@ C.onpointerdown = e => { ptrs.set(e.pointerId, e); C.setPointerCapture(e.pointer
 C.onpointerup = C.onpointercancel = e => { ptrs.delete(e.pointerId); lastD = 0; };
 C.onpointermove = e => {
   if (!ptrs.has(e.pointerId)) return; const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, e);
+  follow = false;
   if (ptrs.size === 1) { view.x -= (e.clientX - prev.clientX) / view.scale; view.y += (e.clientY - prev.clientY) / view.scale; }
   else { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (lastD) view.scale *= d / lastD; lastD = d; }
   draw();
 };
 C.onwheel = e => { view.scale *= e.deltaY < 0 ? 1.15 : 1 / 1.15; draw(); };
-C.ondblclick = () => { if (me) { const p = L(me); view.x = p.x; view.y = p.y; draw(); } };
+C.ondblclick = () => { follow = true; draw(); };
 
 // ---------- render ----------
 function draw() {
@@ -128,6 +131,7 @@ function draw() {
   if (C.width !== innerWidth * dpr) { C.width = innerWidth * dpr; C.height = innerHeight * dpr; }
   X.setTransform(dpr, 0, 0, dpr, 0, 0); const W = innerWidth, H = innerHeight;
   const P = p => [W / 2 + (p.x - view.x) * view.scale, H / 2 - (p.y - view.y) * view.scale];
+  if (follow && me) { const p = L(me); view.x = p.x; view.y = p.y; }
   X.clearRect(0, 0, W, H);
   // grid
   const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find(s => s * view.scale > 60) || 1000;
@@ -135,7 +139,7 @@ function draw() {
   for (let gx = Math.floor((view.x - W / 2 / view.scale) / step) * step; gx < view.x + W / 2 / view.scale; gx += step) { const [x] = P({ x: gx, y: 0 }); X.strokeStyle = gx ? '#ddd' : '#000'; X.beginPath(); X.moveTo(x, 0); X.lineTo(x, H); X.stroke(); X.fillText(gx, x + 2, H - 90); }
   for (let gy = Math.floor((view.y - H / 2 / view.scale) / step) * step; gy < view.y + H / 2 / view.scale; gy += step) { const [, y] = P({ x: 0, y: gy }); X.strokeStyle = gy ? '#ddd' : '#000'; X.beginPath(); X.moveTo(0, y); X.lineTo(W, y); X.stroke(); X.fillText(gy, 2, y - 2); }
   // features
-  const path = (coords, closed, color, w) => { X.strokeStyle = color; X.lineWidth = w; X.beginPath(); coords.forEach((c, i) => X[i ? 'lineTo' : 'moveTo'](...P(L(c)))); if (closed) X.closePath(); X.stroke(); coords.forEach(c => { const [x, y] = P(L(c)); X.fillStyle = color; X.beginPath(); X.arc(x, y, 4, 0, 7); X.fill(); }); };
+  const path = (coords, closed, color, w) => { X.strokeStyle = color; X.lineWidth = w; X.beginPath(); coords.forEach((c, i) => X[i ? 'lineTo' : 'moveTo'](...P(L(c)))); if (closed) { X.closePath(); X.fillStyle = color + '22'; X.fill(); } X.stroke(); coords.forEach(c => { const [x, y] = P(L(c)); X.fillStyle = color; X.beginPath(); X.arc(x, y, 4, 0, 7); X.fill(); }); };
   for (const l of S.layers) if (l.visible) for (const f of l.features) {
     path(f.coords, f.type === 'poly', l.color, 3);
     if (f.name) { const [x, y] = P(L(f.coords[0])); X.fillStyle = l.color; X.font = 'bold 14px system-ui'; X.fillText(f.name, x + 8, y - 8); }
@@ -143,8 +147,9 @@ function draw() {
   if (draft && !draft.coords.length) draft = null;
   if (draft) path(draft.coords, false, layer().color, 3);
   $('close').disabled = !draft || draft.coords.length < 3; $('done').disabled = !draft;
+  if (S.origin) { const [x, y] = P({ x: 0, y: 0 }); X.strokeStyle = '#000'; X.lineWidth = 2; X.beginPath(); X.moveTo(x - 10, y); X.lineTo(x + 10, y); X.moveTo(x, y - 10); X.lineTo(x, y + 10); X.stroke(); }
   // me + accuracy
-  if (me && S.origin) {
+  if (me) {
     const [x, y] = P(L(me)); X.fillStyle = 'rgba(0,100,255,.15)'; X.beginPath(); X.arc(x, y, me.acc * view.scale, 0, 7); X.fill();
     X.fillStyle = '#06f'; X.beginPath(); X.arc(x, y, 6, 0, 7); X.fill();
   }
@@ -152,12 +157,12 @@ function draw() {
   let hud = layer().name;
   if (acq) {
     const m = meanFix(acq.fixes), [mx, my] = P(L(m));
-    if (S.origin) {
+    {
       X.fillStyle = 'rgba(255,0,0,.5)'; for (const f of acq.fixes) { const [x, y] = P(L(f)); X.beginPath(); X.arc(x, y, 2.5, 0, 7); X.fill(); }
       X.strokeStyle = '#d00'; X.lineWidth = 2; X.beginPath(); X.arc(mx, my, Math.max(m.acc * view.scale, 6), 0, 7); X.stroke();
       X.beginPath(); X.arc(mx, my, 5, 0, 7); X.fill();
     }
-    hud = `${m.n} fixes · best ${Math.min(...acq.fixes.map(f => f.acc)).toFixed(1)} m · scatter ${m.scatter.toFixed(1)} m`;
+    hud = `±${m.acc.toFixed(1)} m · ${m.n} fixes${m.n < 3 ? ' · hold still' : ''}`;
   } else if (draft) {
     const pts = draft.coords.map(L);
     hud = `${fmt(length(pts))}${pts.length > 2 ? ' · ' + fmtA(area(pts)) + ' if closed' : ''}`;
