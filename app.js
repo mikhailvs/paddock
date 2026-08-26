@@ -4,7 +4,7 @@ const C = $('c'), X = C.getContext('2d');
 
 // ---------- state ----------
 let S, saveFailed = false;
-try { S = JSON.parse(localStorage.paddock || 'null'); } catch { localStorage["paddock.bad"] = localStorage.paddock; saveFailed = 'CORRUPT DATA — kept as lg.bad'; }
+try { S = JSON.parse(localStorage.paddock || 'null'); } catch { localStorage["paddock.bad"] = localStorage.paddock; saveFailed = 'CORRUPT DATA — kept as paddock.bad'; }
 S ||= { origin: null, layers: [{ name: 'Layer 1', color: '#000', visible: true, features: [] }], cur: 0 };
 const save = () => { try { localStorage.paddock = JSON.stringify(S); saveFailed = false; } catch { saveFailed = 'SAVE FAILED — export now'; } }; // ponytail: localStorage (~80k vertices); IDB if photos ever land
 let view = { x: 0, y: 0, scale: 2 }; // px per metre, centre in local metres
