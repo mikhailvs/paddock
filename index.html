@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<link rel="manifest" href="manifest.json">
+<title>paddock</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#fff;font:16px system-ui;touch-action:none;-webkit-user-select:none;user-select:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hud{position:fixed;top:0;left:0;right:0;padding:8px 12px;background:#fff;border-bottom:2px solid #000;display:flex;gap:12px;align-items:center;font-weight:600;font-variant-numeric:tabular-nums}
+  #bar{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;padding:8px;background:#fff;border-top:2px solid #000}
+  button{flex:1;min-height:72px;font:inherit;font-weight:700;font-size:20px;border:2px solid #000;background:#fff;border-radius:8px}
+  #sheet{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:flex-end}
+  #sheet.open{display:flex}
+  #sheet>div{background:#fff;width:100%;padding:8px;display:grid;grid-template-columns:1fr 1fr;gap:8px;max-height:80vh;overflow:auto}
+  #sheet button{min-height:80px}
+  #sheet button.danger{border-color:#d00;color:#d00}
+  #sheet button.wide{grid-column:1/-1}
+  button:disabled{opacity:.3}
+  button.on{background:#000;color:#fff}
+  .sp{flex:1}
+</style>
+<div id="hud"><span id="pos">no fix</span><span class="sp"></span><span id="readout"></span></div>
+<canvas id="c"></canvas>
+<div id="bar">
+  <button id="mark">Mark</button>
+  <button id="cancel" hidden>✕</button>
+  <button id="close" disabled>Close</button>
+  <button id="done" disabled>Done</button>
+  <button id="menu" style="flex:0 0 72px">☰</button>
+</div>
+<div id="sheet"><div></div></div>
+<script type="module" src="app.js"></script>
