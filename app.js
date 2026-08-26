@@ -15,7 +15,10 @@ let pendingAxis = false;
 let wake;
 
 // ---------- geolocation: warm while visible, paused when hidden ----------
-const onFix = p => { me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: p.timestamp }; if (acq) acq.fixes.push(me); draw(); };
+const onFix = p => { if (me && p.timestamp === me.t) return; me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: p.timestamp }; if (acq) acq.fixes.push(me); draw(); };
+// watchPosition goes quiet when you stand still, so poll for fresh fixes while acquiring
+let poll; const pollOn = () => poll ??= setInterval(() => navigator.geolocation?.getCurrentPosition(onFix, () => {}, { enableHighAccuracy: true, maximumAge: 0, timeout: 900 }), 1000);
+const pollOff = () => { clearInterval(poll); poll = null; };
 if (location.search.includes('sim')) { // desktop testing: arrow keys walk, noise added
   const sim = { lat: 45, lon: 10 }; addEventListener('keydown', e => { const d = 2e-5; if (e.key === 'ArrowUp') sim.lat += d; if (e.key === 'ArrowDown') sim.lat -= d; if (e.key === 'ArrowLeft') sim.lon -= d; if (e.key === 'ArrowRight') sim.lon += d; });
   setInterval(() => onFix({ coords: { latitude: sim.lat + (Math.random() - .5) * 4e-5, longitude: sim.lon + (Math.random() - .5) * 4e-5, accuracy: 3 + Math.random() * 3 }, timestamp: Date.now() }), 1000);
@@ -39,15 +42,15 @@ const toast = m => { $('readout').textContent = m; setTimeout(draw, 1500); };
 $('mark').onclick = async () => {
   if (acq) return place();
   if (!me) return toast('No GPS fix yet');
-  acq = { fixes: [me], view: { ...view } }; view.scale = Math.max(view.scale, 20); follow = true;
+  acq = { fixes: [me], t0: Date.now(), view: { ...view } }; if (!location.search.includes('sim')) pollOn(); view.scale = Math.max(view.scale, 20); follow = true;
   $('mark').textContent = 'Place'; $('mark').classList.add('on'); $('cancel').hidden = false;
   wakeOn(); draw();
 };
 async function wakeOn() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
-function endAcq() { view.scale = acq.view.scale; acq = null; wake?.release(); wake = null; $('mark').textContent = 'Mark'; $('mark').classList.remove('on'); $('cancel').hidden = true; draw(); }
+function endAcq() { pollOff(); view.scale = acq.view.scale; acq = null; wake?.release(); wake = null; $('mark').textContent = 'Mark'; $('mark').classList.remove('on'); $('cancel').hidden = true; draw(); }
 $('cancel').onclick = endAcq;
 function place() {
-  if (acq.fixes.length < 3) return toast('Hold still a few seconds');
+  if (acq.fixes.length < 3 && Date.now() - acq.t0 < 4000) return toast('Hold still a few seconds');
   const f = meanFix(acq.fixes); endAcq();
   navigator.vibrate?.(60);
   if (!S.origin) { S.origin = { lat: f.lat, lon: f.lon, bearing: 90 }; save(); return draw(); }
@@ -162,7 +165,7 @@ function draw() {
       X.strokeStyle = '#d00'; X.lineWidth = 2; X.beginPath(); X.arc(mx, my, Math.max(m.acc * view.scale, 6), 0, 7); X.stroke();
       X.beginPath(); X.arc(mx, my, 5, 0, 7); X.fill();
     }
-    hud = `±${m.acc.toFixed(1)} m · ${m.n} fixes${m.n < 3 ? ' · hold still' : ''}`;
+    hud = `±${m.acc.toFixed(1)} m · ${m.n} fix${m.n === 1 ? '' : 'es'}`;
   } else if (draft) {
     const pts = draft.coords.map(L);
     hud = `${fmt(length(pts))}${pts.length > 2 ? ' · ' + fmtA(area(pts)) + ' if closed' : ''}`;
