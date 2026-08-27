@@ -1,9 +1,11 @@
-// paddock bridge: lets an iPhone web app read an RTK Postcard (or any receiver
-// broadcasting NMEA over UDP). Joins the receiver's WiFi AP, serves paddock over
-// plain http, and pushes $GGA lines over a WebSocket at /nmea.
+// paddock bridge: lets an iPhone web app read an RTK receiver. Serves paddock over
+// plain http and pushes $GGA lines over a WebSocket at /nmea. Two input modes:
 //
-// RTK Everywhere setup on the Postcard: WiFi → AP mode; TCP/UDP menu → UDP Server ON (port 10110).
-// Phone: join the Postcard's WiFi, open http://paddock.local (or the IP printed on Serial).
+//  SOURCE_UART (ArduSimple simpleRTK2B etc.): the ESP32 hosts WiFi "paddock" itself and reads
+//     NMEA from the receiver's UART. Wire receiver TX → GPIO16 (RX2), GND–GND, 5 V from the same bank.
+//     Phone: join WiFi "paddock", open http://192.168.4.1 (or http://paddock.local).
+//  SOURCE_UDP  (SparkFun Postcard / RTK Everywhere): joins the receiver's AP and listens to its
+//     UDP NMEA broadcast (TCP/UDP menu → UDP Server ON, port 10110). Phone joins the same AP.
 //
 // Libraries (Library Manager): "ESP Async WebServer" + "Async TCP" (mathieucarbou forks). Core 3.x.
 // Run ./embed.sh first to generate paddock_files.h from the app.
@@ -13,9 +15,11 @@
 #include <ESPAsyncWebServer.h>
 #include "paddock_files.h"
 
-const char* SSID = "RTK Config";   // RTK Everywhere default AP name; change if you renamed it
-const char* PASS = "";             // default has no password
+#define SOURCE_UART 1              // 1 = UART (ArduSimple), 0 = UDP (Postcard)
+const char* SSID = "RTK Config";   // UDP mode: receiver's AP name. UART mode: name of the AP we host
+const char* PASS = "";
 const uint16_t NMEA_PORT = 10110;
+const uint32_t UART_BAUD = 38400;  // simpleRTK2B default UART1 baud (115200 on some configs)
 
 AsyncWebServer server(80); AsyncWebSocket ws("/nmea"); WiFiUDP udp; char buf[512];
 
@@ -25,10 +29,17 @@ void serveGz(const char* path, const char* type, const uint8_t* data, size_t len
   });
 }
 void setup() {
-  Serial.begin(115200); WiFi.mode(WIFI_STA); WiFi.begin(SSID, PASS);
+  Serial.begin(115200);
+#if SOURCE_UART
+  Serial2.begin(UART_BAUD, SERIAL_8N1, 16, 17); WiFi.mode(WIFI_AP); WiFi.softAP("paddock");
+  Serial.printf("bridge hosting WiFi 'paddock' at http://%s\n", WiFi.softAPIP().toString().c_str());
+#else
+  WiFi.mode(WIFI_STA); WiFi.begin(SSID, PASS);
   while (WiFi.status() != WL_CONNECTED) { delay(250); Serial.print('.'); }
   Serial.printf("\nbridge at http://%s  (http://paddock.local)\n", WiFi.localIP().toString().c_str());
-  MDNS.begin("paddock"); udp.begin(NMEA_PORT);
+  udp.begin(NMEA_PORT);
+#endif
+  MDNS.begin("paddock");
   serveGz("/", "text/html", index_html_gz, index_html_gz_len);
   serveGz("/index.html", "text/html", index_html_gz, index_html_gz_len);
   serveGz("/app.js", "application/javascript", app_js_gz, app_js_gz_len);
@@ -37,11 +48,15 @@ void setup() {
   serveGz("/icon.svg", "image/svg+xml", icon_svg_gz, icon_svg_gz_len);
   server.addHandler(&ws); server.begin();
 }
+void push(char* text) { for (char* line = strtok(text, "\r\n"); line; line = strtok(nullptr, "\r\n")) if (strstr(line, "GGA,")) ws.textAll(line); }
 void loop() {
+#if SOURCE_UART
+  static size_t i = 0;
+  while (Serial2.available()) { char c = Serial2.read(); if (c == '\n' || i >= sizeof buf - 1) { buf[i] = 0; push(buf); i = 0; } else buf[i++] = c; }
+#else
   int n = udp.parsePacket();
-  if (n > 0) { n = udp.read(buf, sizeof buf - 1); buf[n] = 0;
-    for (char* line = strtok(buf, "\r\n"); line; line = strtok(nullptr, "\r\n"))
-      if (strstr(line, "GGA,")) ws.textAll(line); }
-  ws.cleanupClients();
+  if (n > 0) { n = udp.read(buf, sizeof buf - 1); buf[n] = 0; push(buf); }
   if (WiFi.status() != WL_CONNECTED) { WiFi.reconnect(); delay(1000); }
+#endif
+  ws.cleanupClients();
 }
