@@ -43,6 +43,9 @@ const U = () => S.units === 'ft' ? 3.28084 : 1; // display unit per metre
 const fmt = m => S.units === 'ft' ? (m *= U(), m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} ft` : `${(m / 5280).toFixed(2)} mi`) : m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} m` : `${(m / 1000).toFixed(2)} km`;
 const fmtA = a => S.units === 'ft' ? (a < 2000 ? `${(a * 10.7639).toFixed(0)} ft²` : `${(a / 4046.86).toFixed(2)} ac`) : a < 10000 ? `${a.toFixed(0)} m²` : `${(a / 10000).toFixed(2)} ha`;
 const layer = () => S.layers[S.cur];
+const inPoly = (p, pts) => { let inside = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) if ((pts[i].y > p.y) !== (pts[j].y > p.y) && p.x < (pts[j].x - pts[i].x) * (p.y - pts[i].y) / (pts[j].y - pts[i].y) + pts[i].x) inside = !inside; return inside; };
+const holesIn = f => S.layers.flatMap(l => l.features).filter(h => h.hole && h !== f && h.type === 'poly' && inPoly(L(h.coords[0]), f.coords.map(L)));
+const netArea = f => area(f.coords.map(L)) - holesIn(f).reduce((s, h) => s + area(h.coords.map(L)), 0);
 const toast = m => { $('readout').textContent = m; setTimeout(draw, 1500); };
 
 // ---------- acquisition (the core interaction) ----------
@@ -98,10 +101,10 @@ $('menu').onclick = () => open([
   ['Wipe all', () => confirmSheet('Really delete everything?', () => { Object.assign(S, { origin: null, layers: [{ name: 'Layer 1', color: '#000', visible: true, features: [] }], cur: 0 }); draft = null; }), 'danger'],
 ]);
 function exportGeo() {
-  const features = S.layers.flatMap(l => l.features.map(f => ({ type: 'Feature', properties: { name: f.name, layer: l.name, layerColor: l.color, kind: f.type, style: f.style, dim: f.dim, acc: f.coords.map(c => +(c.acc ?? 0).toFixed(1)) },
+  const features = S.layers.flatMap(l => l.features.map(f => ({ type: 'Feature', properties: { name: f.name, layer: l.name, layerColor: l.color, kind: f.type, hole: f.hole, style: f.style, dim: f.dim, acc: f.coords.map(c => +(c.acc ?? 0).toFixed(1)) },
     geometry: f.type === 'point' ? { type: 'Point', coordinates: [f.coords[0].lon, f.coords[0].lat] }
       : f.type !== 'poly' ? { type: 'LineString', coordinates: f.coords.map(c => [c.lon, c.lat]) }
-      : { type: 'Polygon', coordinates: [[...f.coords, f.coords[0]].map(c => [c.lon, c.lat])] } })));
+      : { type: 'Polygon', coordinates: [f, ...(f.hole ? [] : holesIn(f))].map(p => [...p.coords, p.coords[0]].map(c => [c.lon, c.lat])) } })));
   const blob = new Blob([JSON.stringify({ type: 'FeatureCollection', origin: S.origin, features }, null, 1)], { type: 'application/geo+json' });
   Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'paddock.geojson' }).click();
 }
@@ -117,7 +120,8 @@ function importGeo() {
         if (!cs?.length || !cs.every(c => Number.isFinite(c?.[0]) && Number.isFinite(c?.[1]))) continue;
         const name = f.properties?.layer || 'Imported'; let l = layers.find(l => l.name === name);
         if (!l) layers.push(l = { name, color: f.properties?.layerColor || '#06c', visible: true, features: [] });
-        l.features.push({ type: f.properties?.kind === 'dim' ? 'dim' : t === 'Point' ? 'point' : t === 'LineString' ? 'line' : 'poly', name: f.properties?.name || '', style: f.properties?.style && { color: '#000', alpha: 1, size: 2, ...f.properties.style }, dim: !!f.properties?.dim, coords: cs.map(([lon, lat], k) => ({ lat, lon, acc: f.properties?.acc?.[k] ?? 0 })) });
+        if (t === 'Polygon' && !f.properties?.kind) for (const ring of f.geometry.coordinates.slice(1)) l.features.push({ type: 'poly', name: '', hole: true, coords: ring.slice(0, -1).map(([lon, lat]) => ({ lat, lon, acc: 0 })) });
+        l.features.push({ type: f.properties?.kind === 'dim' ? 'dim' : t === 'Point' ? 'point' : t === 'LineString' ? 'line' : 'poly', name: f.properties?.name || '', style: f.properties?.style && { color: '#000', alpha: 1, size: 2, ...f.properties.style }, dim: !!f.properties?.dim, hole: !!f.properties?.hole, coords: cs.map(([lon, lat], k) => ({ lat, lon, acc: f.properties?.acc?.[k] ?? 0 })) });
       }
     } catch { return toast('Not a GeoJSON file'); }
     S.layers = layers; S.origin = origin; save(); draw();
@@ -157,6 +161,7 @@ function editSheet({ l, f, k }) {
     name,
     ['Style…', () => setTimeout(() => styleSheet(f)), f.type === 'point' ? '' : 'wide'],
     ...(f.type === 'line' || f.type === 'poly' ? [[f.dim ? 'Hide lengths' : 'Show lengths', () => f.dim = !f.dim]] : []),
+    ...(f.type === 'poly' ? [[f.hole ? 'Make solid' : 'Make hole (subtract)', () => f.hole = !f.hole]] : []),
     ...(f.type === 'dim' || k === null ? [] : [['Measure from this point', () => { dimFrom = f.coords[k]; toast('Now tap another point'); }, 'wide']]),
     ...(k === null ? [] : [[`Re-mark${f.type === 'point' ? '' : ' point ' + (k + 1)}: stand there, tap Mark`, () => remark = { f, k }, 'wide']]),
     ...(f.type === 'point' || f.type === 'dim' || k === null ? [] : [[`Delete point ${k + 1}`, () => { f.coords.splice(k, 1); if (f.type === 'poly' && f.coords.length < 3) f.type = 'line'; if (f.coords.length < 2) f.type = 'point'; }, 'danger']]),
@@ -190,20 +195,21 @@ function draw() {
   for (let gy = Math.floor((view.y - H / 2 / view.scale) / step) * step; gy < view.y + H / 2 / view.scale; gy += step) { const [, y] = P({ x: 0, y: gy }); X.strokeStyle = gy ? '#ddd' : '#000'; X.beginPath(); X.moveTo(0, y); X.lineTo(W, y); X.stroke(); X.fillText(Math.round(gy * U()), 2, y - 2); }
   // features
   const label = (t, x, y, color) => { X.font = 'bold 14px system-ui'; const w = X.measureText(t).width; X.fillStyle = 'rgba(255,255,255,.8)'; X.fillRect(x - 3, y - 13, w + 6, 17); X.fillStyle = color; X.fillText(t, x, y); };
-  const path = (coords, closed, st, dim) => {
+  const path = (coords, closed, st, dim, hole) => {
     const { color, alpha, size } = st, w = size * 2, r = size * 2 + 1;
     X.globalAlpha = closed ? 1 : alpha; X.strokeStyle = color; X.lineWidth = w;
-    if (dim) X.setLineDash([6, 4]);
-    X.beginPath(); coords.forEach((c, i) => X[i ? 'lineTo' : 'moveTo'](...P(L(c)))); if (closed) { X.closePath(); X.globalAlpha = alpha * .3; X.fillStyle = color; X.fill(); X.globalAlpha = 1; } X.stroke(); X.setLineDash([]);
+    if (dim || hole) X.setLineDash([6, 4]);
+    X.beginPath(); coords.forEach((c, i) => X[i ? 'lineTo' : 'moveTo'](...P(L(c)))); if (closed) { X.closePath(); X.globalAlpha = hole ? .85 : alpha * .3; X.fillStyle = hole ? '#fff' : color; X.fill(); X.globalAlpha = 1; } X.stroke(); X.setLineDash([]);
     coords.forEach(c => { const [x, y] = P(L(c)); X.fillStyle = color; X.beginPath(); X.arc(x, y, dim ? 3 : r, 0, 7); X.fill(); });
     X.globalAlpha = 1;
   };
-  for (const l of S.layers) if (l.visible) for (const f of l.features) {
+  const feats = S.layers.filter(l => l.visible).flatMap(l => l.features.map(f => [l, f])).sort((a, b) => !!a[1].hole - !!b[1].hole); // holes on top
+  for (const [l, f] of feats) path(f.coords, f.type === 'poly', f.style || { color: l.color, alpha: 1, size: 2 }, f.type === 'dim', f.hole);
+  for (const [l, f] of feats) { // labels after all shapes so fills never cover them
     const st = f.style || { color: l.color, alpha: 1, size: 2 };
-    path(f.coords, f.type === 'poly', st, f.type === 'dim');
     const pts = f.coords.map(L);
     if (f.type === 'dim' || f.dim) { const n = pts.length; for (let i = 0; i < (f.type === 'poly' ? n : n - 1); i++) { const a = pts[i], b = pts[(i + 1) % n]; const [x, y] = P({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }); if (Math.hypot(a.x - b.x, a.y - b.y) * view.scale > 50) label(fmt(Math.hypot(a.x - b.x, a.y - b.y)), x + 4, y - 4, st.color); } }
-    if (f.dim && f.type === 'poly') { const c = pts.reduce((s, p) => ({ x: s.x + p.x / pts.length, y: s.y + p.y / pts.length }), { x: 0, y: 0 }); const [x, y] = P(c); label(fmtA(area(pts)), x - 20, y + 5, st.color); }
+    if (f.dim && f.type === 'poly') { const c = pts.reduce((s, p) => ({ x: s.x + p.x / pts.length, y: s.y + p.y / pts.length }), { x: 0, y: 0 }); const [x, y] = P(c); label((f.hole ? '−' : '') + fmtA(f.hole ? area(pts) : netArea(f)), x - 20, y + 5, st.color); }
     if (f.name) { const [x, y] = P(pts[0]); label(f.name, x + 8, y - 8, st.color); }
   }
   if (draft && !draft.coords.length) draft = null;
