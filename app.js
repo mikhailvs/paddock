@@ -1,4 +1,4 @@
-import { toLocal, bearing, meanFix, length, area } from './geo.js';
+import { toLocal, fromLocal, bearing, meanFix, length, area } from './geo.js';
 const $ = id => document.getElementById(id);
 const C = $('c'), X = C.getContext('2d');
 
@@ -13,6 +13,7 @@ let acq = null;         // acquisition in progress: {fixes:[]}
 let draft = null;       // feature being drawn: {type:'line'|'poly'|'point', coords:[{lat,lon,acc}]}
 let pendingAxis = false;
 let remark = null;      // {f, k}: next Place replaces vertex k of feature f
+let drag = null;        // {f, k} vertex being dragged (long-press)
 let dimFrom = null;     // vertex coord: next tapped vertex completes a dimension
 S.style ||= { color: '#000', alpha: 1, size: 2 }; // active style, MS-Paint style
 let wake;
@@ -116,7 +117,7 @@ $('menu').onclick = () => open([
   ['Wipe all', () => confirmSheet('Really delete everything?', () => { Object.assign(S, { origin: null, layers: [{ name: 'Layer 1', color: '#000', visible: true, features: [] }], cur: 0 }); draft = null; }), 'danger'],
 ]);
 function exportGeo() {
-  const features = S.layers.flatMap(l => l.features.map(f => ({ type: 'Feature', properties: { name: f.name, layer: l.name, layerColor: l.color, kind: f.type, hole: f.hole, style: f.style, dim: f.dim, acc: f.coords.map(c => +(c.acc ?? 0).toFixed(1)) },
+  const features = S.layers.flatMap(l => l.features.map(f => ({ type: 'Feature', properties: { name: f.name, layer: l.name, layerColor: l.color, kind: f.type, hole: f.hole, adj: f.coords.map(c => !!c.adj), style: f.style, dim: f.dim, acc: f.coords.map(c => +(c.acc ?? 0).toFixed(1)) },
     geometry: f.type === 'point' ? { type: 'Point', coordinates: [f.coords[0].lon, f.coords[0].lat] }
       : f.type !== 'poly' ? { type: 'LineString', coordinates: f.coords.map(c => [c.lon, c.lat]) }
       : { type: 'Polygon', coordinates: [f, ...(f.hole ? [] : holesIn(f))].map(p => [...p.coords, p.coords[0]].map(c => [c.lon, c.lat])) } })));
@@ -136,7 +137,7 @@ function importGeo() {
         const name = f.properties?.layer || 'Imported'; let l = layers.find(l => l.name === name);
         if (!l) layers.push(l = { name, color: f.properties?.layerColor || '#06c', visible: true, features: [] });
         if (t === 'Polygon' && !f.properties?.kind) for (const ring of f.geometry.coordinates.slice(1)) l.features.push({ type: 'poly', name: '', hole: true, coords: ring.slice(0, -1).map(([lon, lat]) => ({ lat, lon, acc: 0 })) });
-        l.features.push({ type: f.properties?.kind === 'dim' ? 'dim' : t === 'Point' ? 'point' : t === 'LineString' ? 'line' : 'poly', name: f.properties?.name || '', style: f.properties?.style && { color: '#000', alpha: 1, size: 2, ...f.properties.style }, dim: !!f.properties?.dim, hole: !!f.properties?.hole, coords: cs.map(([lon, lat], k) => ({ lat, lon, acc: f.properties?.acc?.[k] ?? 0 })) });
+        l.features.push({ type: f.properties?.kind === 'dim' ? 'dim' : t === 'Point' ? 'point' : t === 'LineString' ? 'line' : 'poly', name: f.properties?.name || '', style: f.properties?.style && { color: '#000', alpha: 1, size: 2, ...f.properties.style }, dim: !!f.properties?.dim, hole: !!f.properties?.hole, coords: cs.map(([lon, lat], k) => ({ lat, lon, acc: f.properties?.acc?.[k] ?? 0, adj: !!f.properties?.adj?.[k] })) });
       }
     } catch { return toast('Not a GeoJSON file'); }
     S.layers = layers; S.origin = origin; save(); draw();
@@ -145,13 +146,24 @@ function importGeo() {
 
 // ---------- pan / zoom ----------
 const ptrs = new Map(); let lastD = 0;
-let down, multi = false;
-C.onpointerdown = e => { ptrs.set(e.pointerId, e); C.setPointerCapture(e.pointerId); down = [e.clientX, e.clientY]; if (ptrs.size > 1) multi = true; };
-C.onpointerup = C.onpointercancel = e => { ptrs.delete(e.pointerId); lastD = 0; if (!ptrs.size) { if (!multi && down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) hit(e.clientX, e.clientY); multi = false; } down = null; };
-function hit(x, y) { // vertex (28px) > segment (16px) > inside area → edit sheet
+let down, multi = false, press;
+C.onpointerdown = e => {
+  ptrs.set(e.pointerId, e); C.setPointerCapture(e.pointerId); down = [e.clientX, e.clientY]; if (ptrs.size > 1) multi = true;
+  clearTimeout(press); press = setTimeout(() => { if (ptrs.size === 1 && down) { const v = nearestVertex(e.clientX, e.clientY); if (v) { drag = v; navigator.vibrate?.(30); draw(); } } }, 400);
+};
+C.onpointerup = C.onpointercancel = e => {
+  clearTimeout(press); ptrs.delete(e.pointerId); lastD = 0;
+  if (drag) { moveTo(drag, e.clientX, e.clientY); drag = null; save(); draw(); down = null; return; }
+  if (!ptrs.size) { if (!multi && down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) hit(e.clientX, e.clientY); multi = false; } down = null;
+};
+const moveTo = ({ f, k }, x, y) => { f.coords[k] = { ...fromLocal(view.x + (x - innerWidth / 2) / view.scale, view.y - (y - innerHeight / 2) / view.scale, S.origin), acc: 0, adj: true }; areaCache = new Map(); };
+function nearestVertex(x, y) {
   let best = null, bd = 28;
-  const vis = S.layers.filter(l => l.visible);
-  for (const l of vis) for (const f of l.features) f.coords.forEach((c, k) => { const [px, py] = Ppx(L(c)); const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = { l, f, k }; } });
+  for (const l of S.layers) if (l.visible) for (const f of l.features) f.coords.forEach((c, k) => { const [px, py] = Ppx(L(c)); const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = { l, f, k }; } });
+  return best;
+}
+function hit(x, y) { // vertex (28px) > segment (16px) > inside area → edit sheet
+  const best = nearestVertex(x, y), vis = S.layers.filter(l => l.visible);
   if (dimFrom) { const c = best?.f.coords[best.k]; if (c && c !== dimFrom) { layer().features.push({ type: 'dim', name: '', coords: [{ ...dimFrom }, { ...c }], style: { ...S.style } }); save(); } dimFrom = null; return draw(); }
   if (best) return editSheet(best);
   const segD = (p, a, b) => { const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 || 1))); return Math.hypot(p[0] - a[0] - t * (b[0] - a[0]), p[1] - a[1] - t * (b[1] - a[1])); };
@@ -172,8 +184,10 @@ function editSheet({ l, f, k }) {
   const name = Object.assign(document.createElement('input'), { value: f.name, className: 'wide' });
   name.onchange = () => { f.name = name.value; save(); draw(); };
   f.style ||= { color: l.color, alpha: 1, size: 2 };
+  const pos = k === null ? [] : ['x', 'y'].map(ax => { const p = L(f.coords[k]); const i = Object.assign(document.createElement('input'), { type: 'number', step: 'any', value: (p[ax] * U()).toFixed(1), placeholder: ax === 'x' ? 'E' : 'N', className: 'half' });
+    i.onchange = () => { const q = L(f.coords[k]); q[ax] = +i.value / U(); f.coords[k] = { ...fromLocal(q.x, q.y, S.origin), acc: 0, adj: true }; save(); draw(); }; return i; });
   open([
-    name,
+    name, ...pos,
     ['Style…', () => setTimeout(() => styleSheet(f)), f.type === 'point' ? '' : 'wide'],
     ...(f.type === 'line' || f.type === 'poly' ? [[f.dim ? 'Hide lengths' : 'Show lengths', () => f.dim = !f.dim]] : []),
     ...(f.type === 'poly' ? [[f.hole ? 'Make solid' : 'Make hole (subtract)', () => f.hole = !f.hole]] : []),
@@ -186,6 +200,8 @@ function editSheet({ l, f, k }) {
 }
 C.onpointermove = e => {
   if (!ptrs.has(e.pointerId)) return; const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, e);
+  if (drag) { moveTo(drag, e.clientX, e.clientY); return draw(); }
+  if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 8) clearTimeout(press);
   follow = false;
   if (ptrs.size === 1) { view.x -= (e.clientX - prev.clientX) / view.scale; view.y += (e.clientY - prev.clientY) / view.scale; }
   else { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); if (lastD) view.scale *= d / lastD; lastD = d; }
@@ -215,7 +231,7 @@ function draw() {
     X.globalAlpha = closed ? 1 : alpha; X.strokeStyle = color; X.lineWidth = w;
     if (dim || hole) X.setLineDash([6, 4]);
     X.beginPath(); coords.forEach((c, i) => X[i ? 'lineTo' : 'moveTo'](...P(L(c)))); if (closed) { X.closePath(); X.globalAlpha = hole ? .85 : alpha * .3; X.fillStyle = hole ? '#fff' : color; X.fill(); X.globalAlpha = 1; } X.stroke(); X.setLineDash([]);
-    coords.forEach(c => { const [x, y] = P(L(c)); X.fillStyle = color; X.beginPath(); X.arc(x, y, dim ? 3 : r, 0, 7); X.fill(); });
+    coords.forEach(c => { const [x, y] = P(L(c)); X.fillStyle = c.adj ? '#fff' : color; X.beginPath(); X.arc(x, y, dim ? 3 : r, 0, 7); X.fill(); if (c.adj) { X.lineWidth = 2; X.stroke(); } });
     X.globalAlpha = 1;
   };
   const feats = S.layers.filter(l => l.visible).flatMap(l => l.features.map(f => [l, f])).sort((a, b) => !!a[1].hole - !!b[1].hole); // holes on top
@@ -256,6 +272,7 @@ function draw() {
   else if (pendingAxis) hud = 'Walk along X axis, tap Mark';
   else if (remark) hud = `Stand at point ${remark.k + 1}, tap Mark`;
   else if (dimFrom) hud = 'Tap another point to measure';
+  if (drag) { const p = L(drag.f.coords[drag.k]); hud = `moving · ${(p.x * U()).toFixed(1)} E ${(p.y * U()).toFixed(1)} N`; }
   $('readout').textContent = saveFailed || hud; $('readout').style.color = saveFailed ? '#d00' : '';
   $('pos').textContent = me ? (S.origin ? (p => `${(p.x * U()).toFixed(0)} E  ${(p.y * U()).toFixed(0)} N`)(L(me)) : 'fix ok') + ` ±${fmt(me.acc)}` : (geoErr || 'no fix');
 }

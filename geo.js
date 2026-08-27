@@ -8,6 +8,11 @@ export function toLocal(lat, lon, origin) {
   const a = ((origin.bearing ?? 90) - 90) * k; // +x points along bearing (default east)
   return { x: e * Math.cos(a) - n * Math.sin(a), y: e * Math.sin(a) + n * Math.cos(a) };
 }
+export function fromLocal(x, y, origin) { // inverse of toLocal
+  const k = Math.PI / 180, a = -((origin.bearing ?? 90) - 90) * k;
+  const e = x * Math.cos(a) - y * Math.sin(a), n = x * Math.sin(a) + y * Math.cos(a);
+  return { lat: origin.lat + n / (k * R), lon: origin.lon + e / (k * R * Math.cos(origin.lat * k)) };
+}
 export function bearing(from, to) { // degrees clockwise from north, from→to
   const k = Math.PI / 180;
   const e = (to.lon - from.lon) * Math.cos(from.lat * k), n = to.lat - from.lat;
