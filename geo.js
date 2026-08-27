@@ -27,7 +27,8 @@ export function meanFix(fixes) {
   lat /= w; lon /= w;
   const k = Math.PI / 180 * 6371008.8, c = Math.cos(lat * Math.PI / 180);
   const scatter = Math.sqrt(fixes.reduce((s, f) => s + ((f.lat - lat) * k) ** 2 + ((f.lon - lon) * k * c) ** 2, 0) / fixes.length);
-  return { lat, lon, acc: Math.max(Math.min(...fixes.map(f => f.acc)), scatter), scatter, n: fixes.length };
+  const alts = fixes.filter(f => f.alt != null); const alt = alts.length ? alts.reduce((s, f) => s + f.alt, 0) / alts.length : undefined;
+  return { lat, lon, alt, acc: Math.max(Math.min(...fixes.map(f => f.acc)), scatter), scatter, n: fixes.length };
 }
 export function length(pts, closed) {
   let s = 0;
@@ -39,4 +40,14 @@ export function area(pts) { // shoelace, planar in local frame
   let s = 0;
   for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; s += a.x * b.y - b.x * a.y; }
   return Math.abs(s) / 2;
+}
+// NMEA $..GGA → {lat, lon, alt, acc, q, sats}. acc from fix quality (RTK fixed 2 cm,
+// float 30 cm, DGPS 1 m, autonomous ~2.5 m × HDOP). Returns null for anything else.
+export function parseGGA(line) {
+  const f = line.trim().split('*')[0].split(',');
+  if (!/^\$G.GGA$/.test(f[0]) || !f[2] || !f[4]) return null;
+  const dm = (s, neg) => (Math.floor(+s / 100) + (+s % 100) / 60) * (neg ? -1 : 1);
+  const q = +f[6], hdop = +f[8] || 1;
+  return { lat: dm(f[2], f[3] === 'S'), lon: dm(f[4], f[5] === 'W'), alt: +f[9], q, sats: +f[7],
+    acc: q === 4 ? 0.02 : q === 5 ? 0.3 : q === 2 ? 1 : q >= 1 ? 2.5 * hdop : Infinity };
 }

@@ -1,4 +1,4 @@
-import { toLocal, fromLocal, bearing, meanFix, length, area } from './geo.js';
+import { toLocal, fromLocal, bearing, meanFix, length, area, parseGGA } from './geo.js';
 const $ = id => document.getElementById(id);
 const C = $('c'), X = C.getContext('2d');
 
@@ -20,7 +20,8 @@ let wake;
 
 // ---------- geolocation: warm while visible, paused when hidden ----------
 const recent = []; // rolling window of fixes, always on while visible — Mark uses what you already have
-const onFix = p => { if (me && p.timestamp === me.t) return; me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: p.timestamp }; recent.push(me); while (recent.length && me.t - recent[0].t > 15000) recent.shift(); if (acq) acq.fixes.push(me); draw(); };
+let ext = 0, fixType = ''; // last external (RTK bridge) fix time; while fresh, phone GPS is ignored
+const onFix = p => { if (me && p.timestamp === me.t) return; if (!p.ext && Date.now() - ext < 3000) return; me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, alt: p.coords.altitude ?? undefined, t: p.timestamp }; recent.push(me); while (recent.length && me.t - recent[0].t > 15000) recent.shift(); if (acq) acq.fixes.push(me); draw(); };
 // fixes from the window that are consistent with standing where you are now
 const settled = () => { if (!me) return []; const k = Math.PI / 180 * 6371008.8, c = Math.cos(me.lat * Math.PI / 180); return recent.filter(f => Math.hypot((f.lat - me.lat) * k, (f.lon - me.lon) * k * c) <= Math.max(me.acc, 3)); };
 // watchPosition goes quiet when you stand still, so poll for fresh fixes while acquiring
@@ -36,12 +37,19 @@ if (location.search.includes('sim')) { // desktop testing: arrow keys walk, nois
   if (!navigator.geolocation) geoErr = 'no GPS in this browser'; start(); pollOn();
 }
 
+// ---------- external receiver (bridge): $GGA over WebSocket, only reachable when served over http ----------
+if (location.protocol === 'http:' && !location.search.includes('sim')) (function connect() {
+  const s = new WebSocket(`ws://${location.host}/nmea`);
+  s.onmessage = e => { const g = parseGGA(e.data); if (!g || g.acc === Infinity) return; ext = Date.now(); fixType = ['', 'GPS', 'DGPS', '', 'RTK', 'FLOAT'][g.q] || 'GPS'; onFix({ ext: true, timestamp: ext, coords: { latitude: g.lat, longitude: g.lon, accuracy: g.acc, altitude: g.alt } }); };
+  s.onclose = () => setTimeout(connect, 2000);
+})();
+if (location.search.includes('sim')) window.__gga = line => { const g = parseGGA(line); if (g) { ext = Date.now(); fixType = ['', 'GPS', 'DGPS', '', 'RTK', 'FLOAT'][g.q]; onFix({ ext: true, timestamp: ext, coords: { latitude: g.lat, longitude: g.lon, accuracy: g.acc, altitude: g.alt } }); } };
 // ---------- helpers ----------
 const frame = () => S.origin || (me && { lat: me.lat, lon: me.lon, bearing: 90 });
 const L = f => frame() ? toLocal(f.lat, f.lon, frame()) : { x: 0, y: 0 };
 let follow = true; // view tracks me until the user pans; double-tap re-enables
 const U = () => S.units === 'ft' ? 3.28084 : 1; // display unit per metre
-const fmt = m => S.units === 'ft' ? (m *= U(), m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} ft` : `${(m / 5280).toFixed(2)} mi`) : m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} m` : `${(m / 1000).toFixed(2)} km`;
+const fmt = m => S.units !== 'ft' && m < 1 ? `${(m * 100).toFixed(0)} cm` : S.units === 'ft' ? (m *= U(), m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} ft` : `${(m / 5280).toFixed(2)} mi`) : m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} m` : `${(m / 1000).toFixed(2)} km`;
 const fmtA = a => S.units === 'ft' ? (a < 2000 ? `${(a * 10.7639).toFixed(0)} ft²` : `${(a / 4046.86).toFixed(2)} ac`) : a < 10000 ? `${a.toFixed(0)} m²` : `${(a / 10000).toFixed(2)} ha`;
 const layer = () => S.layers[S.cur];
 const inPoly = (p, pts) => { let inside = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) if ((pts[i].y > p.y) !== (pts[j].y > p.y) && p.x < (pts[j].x - pts[i].x) * (p.y - pts[i].y) / (pts[j].y - pts[i].y) + pts[i].x) inside = !inside; return inside; };
@@ -80,11 +88,12 @@ function place() {
   if (acq.fixes.length < 3 && acq.t0 && Date.now() - acq.t0 < 4000) return toast('Hold still a few seconds');
   const f = meanFix(acq.fixes); endAcq();
   navigator.vibrate?.(60);
-  if (!S.origin) { S.origin = { lat: f.lat, lon: f.lon, bearing: 90 }; save(); return draw(); }
+  if (!S.origin) { S.origin = { lat: f.lat, lon: f.lon, alt: f.alt, bearing: 90 }; save(); return draw(); }
   if (pendingAxis) { S.origin.bearing = bearing(S.origin, f); pendingAxis = false; save(); return draw(); }
-  if (remark) { remark.f.coords[remark.k] = { lat: f.lat, lon: f.lon, acc: f.acc }; remark = null; save(); return draw(); }
+  const v = { lat: f.lat, lon: f.lon, acc: f.acc, alt: f.alt };
+  if (remark) { remark.f.coords[remark.k] = v; remark = null; save(); return draw(); }
   if (!draft) draft = { type: 'line', coords: [] };
-  draft.coords.push({ lat: f.lat, lon: f.lon, acc: f.acc });
+  draft.coords.push(v);
   draw();
 }
 $('close').onclick = () => { draft.type = 'poly'; finish(); };
@@ -117,8 +126,8 @@ $('menu').onclick = () => open([
   ['Wipe all', () => confirmSheet('Really delete everything?', () => { Object.assign(S, { origin: null, layers: [{ name: 'Layer 1', color: '#000', visible: true, features: [] }], cur: 0 }); draft = null; }), 'danger'],
 ]);
 function exportGeo() {
-  const features = S.layers.flatMap(l => l.features.map(f => ({ type: 'Feature', properties: { name: f.name, layer: l.name, layerColor: l.color, kind: f.type, hole: f.hole, adj: f.coords.map(c => !!c.adj), style: f.style, dim: f.dim, acc: f.coords.map(c => +(c.acc ?? 0).toFixed(1)) },
-    geometry: f.type === 'point' ? { type: 'Point', coordinates: [f.coords[0].lon, f.coords[0].lat] }
+  const features = S.layers.flatMap(l => l.features.map(f => ({ type: 'Feature', properties: { name: f.name, layer: l.name, layerColor: l.color, kind: f.type, hole: f.hole, adj: f.coords.map(c => !!c.adj), alt: f.coords.map(c => c.alt ?? null), style: f.style, dim: f.dim, acc: f.coords.map(c => +(c.acc ?? 0).toFixed(1)) },
+    geometry: f.type === 'point' ? { type: 'Point', coordinates: [f.coords[0].lon, f.coords[0].lat, ...(f.coords[0].alt != null ? [f.coords[0].alt] : [])] }
       : f.type !== 'poly' ? { type: 'LineString', coordinates: f.coords.map(c => [c.lon, c.lat]) }
       : { type: 'Polygon', coordinates: [f, ...(f.hole ? [] : holesIn(f))].map(p => [...p.coords, p.coords[0]].map(c => [c.lon, c.lat])) } })));
   const blob = new Blob([JSON.stringify({ type: 'FeatureCollection', origin: S.origin, features }, null, 1)], { type: 'application/geo+json' });
@@ -137,7 +146,7 @@ function importGeo() {
         const name = f.properties?.layer || 'Imported'; let l = layers.find(l => l.name === name);
         if (!l) layers.push(l = { name, color: f.properties?.layerColor || '#06c', visible: true, features: [] });
         if (t === 'Polygon' && !f.properties?.kind) for (const ring of f.geometry.coordinates.slice(1)) l.features.push({ type: 'poly', name: '', hole: true, coords: ring.slice(0, -1).map(([lon, lat]) => ({ lat, lon, acc: 0 })) });
-        l.features.push({ type: f.properties?.kind === 'dim' ? 'dim' : t === 'Point' ? 'point' : t === 'LineString' ? 'line' : 'poly', name: f.properties?.name || '', style: f.properties?.style && { color: '#000', alpha: 1, size: 2, ...f.properties.style }, dim: !!f.properties?.dim, hole: !!f.properties?.hole, coords: cs.map(([lon, lat], k) => ({ lat, lon, acc: f.properties?.acc?.[k] ?? 0, adj: !!f.properties?.adj?.[k] })) });
+        l.features.push({ type: f.properties?.kind === 'dim' ? 'dim' : t === 'Point' ? 'point' : t === 'LineString' ? 'line' : 'poly', name: f.properties?.name || '', style: f.properties?.style && { color: '#000', alpha: 1, size: 2, ...f.properties.style }, dim: !!f.properties?.dim, hole: !!f.properties?.hole, coords: cs.map(([lon, lat, z], k) => ({ lat, lon, acc: f.properties?.acc?.[k] ?? 0, adj: !!f.properties?.adj?.[k], alt: f.properties?.alt?.[k] ?? z })) });
       }
     } catch { return toast('Not a GeoJSON file'); }
     S.layers = layers; S.origin = origin; save(); draw();
@@ -285,8 +294,8 @@ function draw() {
   else if (dimFrom) hud = 'Tap another point to measure';
   if (drag) { const p = L(drag.f.coords[drag.k]); hud = `moving · ${(p.x * U()).toFixed(1)} E ${(p.y * U()).toFixed(1)} N`; }
   $('readout').textContent = saveFailed || hud; $('readout').style.color = saveFailed ? '#d00' : '';
-  $('pos').textContent = me ? (S.origin ? (p => `${(p.x * U()).toFixed(0)} E  ${(p.y * U()).toFixed(0)} N`)(L(me)) : 'fix ok') + ` ±${fmt(me.acc)}` : (geoErr || 'no fix');
+  const z0 = S.origin?.alt; $('pos').textContent = me ? (S.origin ? (p => `${(p.x * U()).toFixed(0)} E  ${(p.y * U()).toFixed(0)} N${me.alt != null && z0 != null ? `  ${((me.alt - z0) * U()).toFixed(1)} Z` : ''}`)(L(me)) : 'fix ok') + ` ±${fmt(me.acc)}` + (Date.now() - ext < 3000 ? ` ${fixType}` : '') : (geoErr || 'no fix');
 }
 if (location.search.includes('sim')) window.__paddock = { S, view: () => view, px: c => Ppx(L(c)), net: netArea, layerArea };
 addEventListener('resize', draw); draw();
-navigator.serviceWorker?.register('sw.js');
+navigator.serviceWorker?.register('sw.js').catch(() => {}); // no SW over plain http (bridge) — fine, the bridge is the cache

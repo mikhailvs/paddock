@@ -20,3 +20,10 @@ eq(area(sq), 100, 1e-9, 'area'); eq(length(sq, true), 40, 1e-9, 'perimeter'); eq
 const ob = { lat: 45, lon: 10, bearing: 30 }, q = toLocal(45.0007, 10.0011, ob), back = fromLocal(q.x, q.y, ob);
 eq(back.lat, 45.0007, 1e-9, 'inverse lat'); eq(back.lon, 10.0011, 1e-9, 'inverse lon');
 console.log('ok');
+import { parseGGA } from './geo.js';
+const g = parseGGA('$GNGGA,123519.00,4807.038,N,01131.000,E,4,12,0.9,545.4,M,46.9,M,,*47');
+eq(g.lat, 48.1173, 1e-6, 'gga lat'); eq(g.lon, 11.5166667, 1e-6, 'gga lon'); eq(g.alt, 545.4, 1e-9, 'gga alt'); eq(g.acc, 0.02, 1e-9, 'rtk fixed acc'); eq(g.sats, 12, 0, 'sats');
+eq(parseGGA('$GPGGA,1,3000.0,S,05000.0,W,1,5,2.0,10,M,,M,,*00').lat, -30, 1e-9, 'south'); eq(parseGGA('$GPGGA,1,3000.0,S,05000.0,W,1,5,2.0,10,M,,M,,*00').acc, 5, 1e-9, 'gps acc = 2.5*hdop');
+if (parseGGA('$GNRMC,1,A,4807.038,N,01131.000,E,0,0,1,,,*00') !== null) throw new Error('rmc should be null');
+if (parseGGA('$GNGGA,1,,,,,0,0,,,M,,M,,*00') !== null) throw new Error('no fix should be null');
+console.log('ok gga');
