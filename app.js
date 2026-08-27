@@ -8,7 +8,7 @@ try { S = JSON.parse(localStorage.paddock || 'null'); } catch { localStorage["pa
 S ||= { origin: null, layers: [{ name: 'Layer 1', color: '#000', visible: true, features: [] }], cur: 0 };
 const save = () => { try { localStorage.paddock = JSON.stringify(S); saveFailed = false; } catch { saveFailed = 'SAVE FAILED — export now'; } }; // ponytail: localStorage (~80k vertices); IDB if photos ever land
 let view = { x: 0, y: 0, scale: 2 }; // px per metre, centre in local metres
-let me = null;          // latest raw fix
+let me = null, geoErr = null; // latest raw fix
 let acq = null;         // acquisition in progress: {fixes:[]}
 let draft = null;       // feature being drawn: {type:'line'|'poly'|'point', coords:[{lat,lon,acc}]}
 let pendingAxis = false;
@@ -27,17 +27,18 @@ if (location.search.includes('sim')) { // desktop testing: arrow keys walk, nois
   setInterval(() => onFix({ coords: { latitude: sim.lat + (Math.random() - .5) * 4e-5, longitude: sim.lon + (Math.random() - .5) * 4e-5, accuracy: 3 + Math.random() * 3 }, timestamp: Date.now() }), 1000);
 } else {
   let w = null;
-  const start = () => w ??= navigator.geolocation.watchPosition(onFix, e => $('pos').textContent = e.message, { enableHighAccuracy: true, maximumAge: 2000 });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { navigator.geolocation.clearWatch(w); w = null; wake?.release(); } else { start(); if (acq) wakeOn(); } });
-  start();
+  const start = () => w ??= navigator.geolocation?.watchPosition(onFix, e => { geoErr = e.message; draw(); }, { enableHighAccuracy: true, maximumAge: 2000 });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { navigator.geolocation?.clearWatch(w); w = null; wake?.release(); pollOff(); } else { start(); if (acq) { wakeOn(); pollOn(); } } });
+  if (!navigator.geolocation) geoErr = 'no GPS in this browser'; start();
 }
 
 // ---------- helpers ----------
 const frame = () => S.origin || (me && { lat: me.lat, lon: me.lon, bearing: 90 });
 const L = f => frame() ? toLocal(f.lat, f.lon, frame()) : { x: 0, y: 0 };
 let follow = true; // view tracks me until the user pans; double-tap re-enables
-const fmt = m => m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} m` : `${(m / 1000).toFixed(2)} km`;
-const fmtA = a => a < 10000 ? `${a.toFixed(0)} m²` : `${(a / 10000).toFixed(2)} ha`;
+const U = () => S.units === 'ft' ? 3.28084 : 1; // display unit per metre
+const fmt = m => S.units === 'ft' ? (m *= U(), m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} ft` : `${(m / 5280).toFixed(2)} mi`) : m < 1000 ? `${m.toFixed(m < 100 ? 1 : 0)} m` : `${(m / 1000).toFixed(2)} km`;
+const fmtA = a => S.units === 'ft' ? (a < 2000 ? `${(a * 10.7639).toFixed(0)} ft²` : `${(a / 4046.86).toFixed(2)} ac`) : a < 10000 ? `${a.toFixed(0)} m²` : `${(a / 10000).toFixed(2)} ha`;
 const layer = () => S.layers[S.cur];
 const toast = m => { $('readout').textContent = m; setTimeout(draw, 1500); };
 
@@ -86,15 +87,16 @@ $('menu').onclick = () => open([
   ['+ New layer', () => { S.layers.push({ name: `Layer ${S.layers.length + 1}`, color: colors[S.layers.length % 5], visible: true, features: [] }); S.cur = S.layers.length - 1; }],
   ['Hide/show layer', () => layer().visible = !layer().visible],
   ['Undo last', () => draft ? draft.coords.pop() : layer().features.pop()],
+  [S.units === 'ft' ? 'Units: feet' : 'Units: metres', () => S.units = S.units === 'ft' ? 'm' : 'ft'],
   ['Set X axis', () => { pendingAxis = true; toast('Walk along the axis, then Mark'); }],
   ['Export GeoJSON', exportGeo], ['Import GeoJSON', importGeo],
   ['Reset origin', () => confirmSheet('Really reset origin? Features keep real positions.', () => S.origin = null), 'danger'],
-  ['Wipe all', () => confirmSheet('Really delete everything?', () => { localStorage.removeItem("paddock"); location.reload(); }), 'danger'],
+  ['Wipe all', () => confirmSheet('Really delete everything?', () => { Object.assign(S, { origin: null, layers: [{ name: 'Layer 1', color: '#000', visible: true, features: [] }], cur: 0 }); draft = null; }), 'danger'],
 ]);
 function exportGeo() {
-  const features = S.layers.flatMap(l => l.features.map(f => ({ type: 'Feature', properties: { name: f.name, layer: l.name, kind: f.type, style: f.style, dim: f.dim, acc: f.coords.map(c => +(c.acc ?? 0).toFixed(1)) },
+  const features = S.layers.flatMap(l => l.features.map(f => ({ type: 'Feature', properties: { name: f.name, layer: l.name, layerColor: l.color, kind: f.type, style: f.style, dim: f.dim, acc: f.coords.map(c => +(c.acc ?? 0).toFixed(1)) },
     geometry: f.type === 'point' ? { type: 'Point', coordinates: [f.coords[0].lon, f.coords[0].lat] }
-      : f.type === 'line' ? { type: 'LineString', coordinates: f.coords.map(c => [c.lon, c.lat]) }
+      : f.type !== 'poly' ? { type: 'LineString', coordinates: f.coords.map(c => [c.lon, c.lat]) }
       : { type: 'Polygon', coordinates: [[...f.coords, f.coords[0]].map(c => [c.lon, c.lat])] } })));
   const blob = new Blob([JSON.stringify({ type: 'FeatureCollection', origin: S.origin, features }, null, 1)], { type: 'application/geo+json' });
   Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'paddock.geojson' }).click();
@@ -110,8 +112,8 @@ function importGeo() {
         const t = f.geometry.type, cs = t === 'Point' ? [f.geometry.coordinates] : t === 'LineString' ? f.geometry.coordinates : t === 'Polygon' ? f.geometry.coordinates[0].slice(0, -1) : null;
         if (!cs?.length || !cs.every(c => Number.isFinite(c?.[0]) && Number.isFinite(c?.[1]))) continue;
         const name = f.properties?.layer || 'Imported'; let l = layers.find(l => l.name === name);
-        if (!l) layers.push(l = { name, color: f.properties?.color || '#06c', visible: true, features: [] });
-        l.features.push({ type: f.properties?.kind === 'dim' ? 'dim' : t === 'Point' ? 'point' : t === 'LineString' ? 'line' : 'poly', name: f.properties?.name || '', style: f.properties?.style, dim: f.properties?.dim, coords: cs.map(([lon, lat], k) => ({ lat, lon, acc: f.properties?.acc?.[k] ?? 0 })) });
+        if (!l) layers.push(l = { name, color: f.properties?.layerColor || '#06c', visible: true, features: [] });
+        l.features.push({ type: f.properties?.kind === 'dim' ? 'dim' : t === 'Point' ? 'point' : t === 'LineString' ? 'line' : 'poly', name: f.properties?.name || '', style: f.properties?.style && { color: '#000', alpha: 1, size: 2, ...f.properties.style }, dim: !!f.properties?.dim, coords: cs.map(([lon, lat], k) => ({ lat, lon, acc: f.properties?.acc?.[k] ?? 0 })) });
       }
     } catch { return toast('Not a GeoJSON file'); }
     S.layers = layers; S.origin = origin; save(); draw();
@@ -120,20 +122,20 @@ function importGeo() {
 
 // ---------- pan / zoom ----------
 const ptrs = new Map(); let lastD = 0;
-let down;
-C.onpointerdown = e => { ptrs.set(e.pointerId, e); C.setPointerCapture(e.pointerId); down = [e.clientX, e.clientY]; };
-C.onpointerup = C.onpointercancel = e => { ptrs.delete(e.pointerId); lastD = 0; if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) hit(e.clientX, e.clientY); down = null; };
+let down, multi = false;
+C.onpointerdown = e => { ptrs.set(e.pointerId, e); C.setPointerCapture(e.pointerId); down = [e.clientX, e.clientY]; if (ptrs.size > 1) multi = true; };
+C.onpointerup = C.onpointercancel = e => { ptrs.delete(e.pointerId); lastD = 0; if (!ptrs.size) { if (!multi && down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) hit(e.clientX, e.clientY); multi = false; } down = null; };
 function hit(x, y) { // vertex (28px) > segment (16px) > inside area → edit sheet
   let best = null, bd = 28;
   const vis = S.layers.filter(l => l.visible);
   for (const l of vis) for (const f of l.features) f.coords.forEach((c, k) => { const [px, py] = Ppx(L(c)); const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = { l, f, k }; } });
-  if (best && dimFrom) { const c = best.f.coords[best.k]; if (c !== dimFrom) { layer().features.push({ type: 'dim', name: '', coords: [dimFrom, c], style: { ...S.style } }); save(); } dimFrom = null; return draw(); }
+  if (dimFrom) { const c = best?.f.coords[best.k]; if (c && c !== dimFrom) { layer().features.push({ type: 'dim', name: '', coords: [{ ...dimFrom }, { ...c }], style: { ...S.style } }); save(); } dimFrom = null; return draw(); }
   if (best) return editSheet(best);
   const segD = (p, a, b) => { const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 || 1))); return Math.hypot(p[0] - a[0] - t * (b[0] - a[0]), p[1] - a[1] - t * (b[1] - a[1])); };
   for (const l of vis) for (const f of l.features) {
     const P = f.coords.map(c => Ppx(L(c))), n = P.length, closed = f.type === 'poly';
     for (let i = 0; i < (closed ? n : n - 1); i++) if (segD([x, y], P[i], P[(i + 1) % n]) < 16) return editSheet({ l, f, k: i });
-    if (closed) { let inside = false; for (let i = 0, j = n - 1; i < n; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) inside = !inside; if (inside) return editSheet({ l, f, k: 0 }); }
+    if (closed) { let inside = false; for (let i = 0, j = n - 1; i < n; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) inside = !inside; if (inside) return editSheet({ l, f, k: null }); }
   }
 }
 const COLORS = ['#000', '#d00', '#e80', '#cc0', '#080', '#06c', '#a0a', '#888'];
@@ -151,9 +153,9 @@ function editSheet({ l, f, k }) {
     name,
     ['Style…', () => setTimeout(() => styleSheet(f)), f.type === 'point' ? '' : 'wide'],
     ...(f.type === 'line' || f.type === 'poly' ? [[f.dim ? 'Hide lengths' : 'Show lengths', () => f.dim = !f.dim]] : []),
-    ...(f.type === 'dim' ? [] : [['Measure from this point', () => { dimFrom = f.coords[k]; toast('Now tap another point'); }, 'wide']]),
-    [`Re-mark${f.type === 'point' ? '' : ' point ' + (k + 1)}: stand there, tap Mark`, () => remark = { f, k }, 'wide'],
-    ...(f.type === 'point' ? [] : [[`Delete point ${k + 1}`, () => f.coords.splice(k, 1), 'danger']]),
+    ...(f.type === 'dim' || k === null ? [] : [['Measure from this point', () => { dimFrom = f.coords[k]; toast('Now tap another point'); }, 'wide']]),
+    ...(k === null ? [] : [[`Re-mark${f.type === 'point' ? '' : ' point ' + (k + 1)}: stand there, tap Mark`, () => remark = { f, k }, 'wide']]),
+    ...(f.type === 'point' || f.type === 'dim' || k === null ? [] : [[`Delete point ${k + 1}`, () => { f.coords.splice(k, 1); if (f.type === 'poly' && f.coords.length < 3) f.type = 'line'; if (f.coords.length < 2) f.type = 'point'; }, 'danger']]),
     [`Delete ${f.name}`, () => l.features.splice(l.features.indexOf(f), 1), f.type === 'point' ? 'danger wide' : 'danger'],
     ...S.layers.filter(o => o !== l).map(o => [`Move to ${o.name}`, () => { l.features.splice(l.features.indexOf(f), 1); o.features.push(f); }]),
   ]);
@@ -178,10 +180,10 @@ function draw() {
   if (follow && me) { const p = L(me); view.x = p.x; view.y = p.y; }
   X.clearRect(0, 0, W, H);
   // grid
-  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find(s => s * view.scale > 60) || 1000;
+  const stepD = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find(s => s / U() * view.scale > 60) || 5000, step = stepD / U();
   X.lineWidth = 1; X.font = '12px system-ui'; X.fillStyle = '#888';
-  for (let gx = Math.floor((view.x - W / 2 / view.scale) / step) * step; gx < view.x + W / 2 / view.scale; gx += step) { const [x] = P({ x: gx, y: 0 }); X.strokeStyle = gx ? '#ddd' : '#000'; X.beginPath(); X.moveTo(x, 0); X.lineTo(x, H); X.stroke(); X.fillText(gx, x + 2, H - 90); }
-  for (let gy = Math.floor((view.y - H / 2 / view.scale) / step) * step; gy < view.y + H / 2 / view.scale; gy += step) { const [, y] = P({ x: 0, y: gy }); X.strokeStyle = gy ? '#ddd' : '#000'; X.beginPath(); X.moveTo(0, y); X.lineTo(W, y); X.stroke(); X.fillText(gy, 2, y - 2); }
+  for (let gx = Math.floor((view.x - W / 2 / view.scale) / step) * step; gx < view.x + W / 2 / view.scale; gx += step) { const [x] = P({ x: gx, y: 0 }); X.strokeStyle = gx ? '#ddd' : '#000'; X.beginPath(); X.moveTo(x, 0); X.lineTo(x, H); X.stroke(); X.fillText(Math.round(gx * U()), x + 2, H - 90); }
+  for (let gy = Math.floor((view.y - H / 2 / view.scale) / step) * step; gy < view.y + H / 2 / view.scale; gy += step) { const [, y] = P({ x: 0, y: gy }); X.strokeStyle = gy ? '#ddd' : '#000'; X.beginPath(); X.moveTo(0, y); X.lineTo(W, y); X.stroke(); X.fillText(Math.round(gy * U()), 2, y - 2); }
   // features
   const label = (t, x, y, color) => { X.font = 'bold 14px system-ui'; const w = X.measureText(t).width; X.fillStyle = 'rgba(255,255,255,.8)'; X.fillRect(x - 3, y - 13, w + 6, 17); X.fillStyle = color; X.fillText(t, x, y); };
   const path = (coords, closed, st, dim) => {
@@ -220,7 +222,7 @@ function draw() {
       X.strokeStyle = '#d00'; X.lineWidth = 2; X.beginPath(); X.arc(mx, my, Math.max(m.acc * view.scale, 6), 0, 7); X.stroke();
       X.beginPath(); X.arc(mx, my, 5, 0, 7); X.fill();
     }
-    hud = `±${m.acc.toFixed(1)} m · ${m.n} fix${m.n === 1 ? '' : 'es'}`;
+    hud = `±${fmt(m.acc)} · ${m.n} fix${m.n === 1 ? '' : 'es'}`;
   } else if (draft) {
     const pts = draft.coords.map(L);
     hud = `${fmt(length(pts))}${pts.length > 2 ? ' · ' + fmtA(area(pts)) + ' if closed' : ''}`;
@@ -230,7 +232,7 @@ function draw() {
   else if (remark) hud = `Stand at point ${remark.k + 1}, tap Mark`;
   else if (dimFrom) hud = 'Tap another point to measure';
   $('readout').textContent = saveFailed || hud; $('readout').style.color = saveFailed ? '#d00' : '';
-  $('pos').textContent = me ? (S.origin ? (p => `${p.x.toFixed(0)} E  ${p.y.toFixed(0)} N`)(L(me)) : 'fix ok') + ` ±${me.acc.toFixed(0)}` : 'no fix';
+  $('pos').textContent = me ? (S.origin ? (p => `${(p.x * U()).toFixed(0)} E  ${(p.y * U()).toFixed(0)} N`)(L(me)) : 'fix ok') + ` ±${fmt(me.acc)}` : (geoErr || 'no fix');
 }
 if (location.search.includes('sim')) window.__paddock = { S, view: () => view, px: c => Ppx(L(c)) };
 addEventListener('resize', draw); draw();
