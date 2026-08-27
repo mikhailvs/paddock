@@ -6,7 +6,7 @@ const C = $('c'), X = C.getContext('2d');
 let S, saveFailed = false;
 try { S = JSON.parse(localStorage.paddock || 'null'); } catch { localStorage["paddock.bad"] = localStorage.paddock; saveFailed = 'CORRUPT DATA — kept as paddock.bad'; }
 S ||= { origin: null, layers: [{ name: 'Layer 1', color: '#000', visible: true, features: [] }], cur: 0 };
-const save = () => { try { localStorage.paddock = JSON.stringify(S); saveFailed = false; } catch { saveFailed = 'SAVE FAILED — export now'; } }; // ponytail: localStorage (~80k vertices); IDB if photos ever land
+const save = () => { areaCache = new Map(); try { localStorage.paddock = JSON.stringify(S); saveFailed = false; } catch { saveFailed = 'SAVE FAILED — export now'; } }; // ponytail: localStorage (~80k vertices); IDB if photos ever land
 let view = { x: 0, y: 0, scale: 2 }; // px per metre, centre in local metres
 let me = null, geoErr = null; // latest raw fix
 let acq = null;         // acquisition in progress: {fixes:[]}
@@ -44,8 +44,23 @@ const fmt = m => S.units === 'ft' ? (m *= U(), m < 1000 ? `${m.toFixed(m < 100 ?
 const fmtA = a => S.units === 'ft' ? (a < 2000 ? `${(a * 10.7639).toFixed(0)} ft²` : `${(a / 4046.86).toFixed(2)} ac`) : a < 10000 ? `${a.toFixed(0)} m²` : `${(a / 10000).toFixed(2)} ha`;
 const layer = () => S.layers[S.cur];
 const inPoly = (p, pts) => { let inside = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) if ((pts[i].y > p.y) !== (pts[j].y > p.y) && p.x < (pts[j].x - pts[i].x) * (p.y - pts[i].y) / (pts[j].y - pts[i].y) + pts[i].x) inside = !inside; return inside; };
-const holesIn = f => S.layers.flatMap(l => l.features).filter(h => h.hole && h !== f && h.type === 'poly' && inPoly(L(h.coords[0]), f.coords.map(L)));
-const netArea = f => area(f.coords.map(L)) - holesIn(f).reduce((s, h) => s + area(h.coords.map(L)), 0);
+const allHoles = () => S.layers.flatMap(l => l.features).filter(h => h.hole && h.type === 'poly');
+const holesIn = f => allHoles().filter(h => h !== f && h.coords.every(c => inPoly(L(c), f.coords.map(L)))); // fully inside → GeoJSON inner ring
+// Boolean area by rasterising: union of solids minus holes, counted in pixels. ponytail: ~15 cm/px at 150 m,
+// error ≪ GPS error; a real clipper (martinez) only if someone needs exact geometry out.
+const rasterArea = (solids, holes) => {
+  const pts = solids.flatMap(f => f.coords.map(L)); if (!pts.length) return 0;
+  const x0 = Math.min(...pts.map(p => p.x)), x1 = Math.max(...pts.map(p => p.x)), y0 = Math.min(...pts.map(p => p.y)), y1 = Math.max(...pts.map(p => p.y));
+  const N = 1000, s = N / Math.max(x1 - x0, y1 - y0, 1), W = Math.ceil((x1 - x0) * s) + 2, H = Math.ceil((y1 - y0) * s) + 2;
+  const c = new OffscreenCanvas(W, H), g = c.getContext('2d', { willReadFrequently: true });
+  const trace = f => { g.beginPath(); f.coords.map(L).forEach((p, i) => g[i ? 'lineTo' : 'moveTo']((p.x - x0) * s + 1, (p.y - y0) * s + 1)); g.closePath(); g.fill(); };
+  solids.forEach(trace); g.globalCompositeOperation = 'destination-out'; holes.forEach(trace);
+  const d = g.getImageData(0, 0, W, H).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+  return n / (s * s);
+};
+let areaCache = new Map();
+const netArea = f => { if (!areaCache.has(f)) areaCache.set(f, rasterArea([f], allHoles().filter(h => h !== f))); return areaCache.get(f); };
+const layerArea = l => rasterArea(l.features.filter(f => f.type === 'poly' && !f.hole), allHoles());
 const toast = m => { $('readout').textContent = m; setTimeout(draw, 1500); };
 
 // ---------- acquisition (the core interaction) ----------
@@ -90,7 +105,7 @@ function open(items) { // [label, fn, cls]
 const confirmSheet = (q, fn) => open([[q, fn, 'danger wide'], ['Keep', null, 'wide']]);
 const colors = ['#000', '#d00', '#06c', '#080', '#a0a'];
 $('menu').onclick = () => open([
-  ...S.layers.map((l, i) => [`${i === S.cur ? '● ' : ''}${l.visible ? '' : '(hidden) '}${l.name}`, () => S.cur = i, 'wide']),
+  ...S.layers.map((l, i) => [`${i === S.cur ? '● ' : ''}${l.visible ? '' : '(hidden) '}${l.name}${l.features.some(f => f.type === 'poly' && !f.hole) ? ' · ' + fmtA(layerArea(l)) : ''}`, () => S.cur = i, 'wide']),
   ['+ New layer', () => { S.layers.push({ name: `Layer ${S.layers.length + 1}`, color: colors[S.layers.length % 5], visible: true, features: [] }); S.cur = S.layers.length - 1; }],
   ['Hide/show layer', () => layer().visible = !layer().visible],
   ['Undo last', () => draft ? draft.coords.pop() : layer().features.pop()],
@@ -244,6 +259,6 @@ function draw() {
   $('readout').textContent = saveFailed || hud; $('readout').style.color = saveFailed ? '#d00' : '';
   $('pos').textContent = me ? (S.origin ? (p => `${(p.x * U()).toFixed(0)} E  ${(p.y * U()).toFixed(0)} N`)(L(me)) : 'fix ok') + ` ±${fmt(me.acc)}` : (geoErr || 'no fix');
 }
-if (location.search.includes('sim')) window.__paddock = { S, view: () => view, px: c => Ppx(L(c)) };
+if (location.search.includes('sim')) window.__paddock = { S, view: () => view, px: c => Ppx(L(c)), net: netArea, layerArea };
 addEventListener('resize', draw); draw();
 navigator.serviceWorker?.register('sw.js');

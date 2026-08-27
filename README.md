@@ -14,7 +14,7 @@ Serve over HTTPS (geolocation requires it), e.g. `npx serve .` on LAN + phone, o
 - Drag to pan, pinch/wheel to zoom, double-tap to centre on me.
 - Tap any point, line, or inside an area to rename, style, re-mark a point (stand there again), delete, or move to another layer.
 - The colour swatch next to ☰ is the active style (colour, size, opacity) for new features, Paint-style; per-feature via Style… in the edit sheet.
-- An area can be made a **hole** (edit sheet → Make hole): drawn white/dashed, subtracted from any area that contains it, exported as an inner ring.
+- An area can be made a **hole** (edit sheet → Make hole): drawn white/dashed, subtracted from any area it overlaps (partial overlaps count only the overlap; areas are rasterised, not clipped — error ≪ GPS error). Fully-contained holes export as inner rings. ☰ shows each layer's total area: union of its solids minus all holes.
 - Measurements: "Show lengths" on a line/area annotates every side (and the area). "Measure from this point" then tap another point draws a dashed dimension between them.
 - ☰: pick layer, new/hide layer, undo, export/import GeoJSON (WGS84 — opens in QGIS/Google Earth).
 
