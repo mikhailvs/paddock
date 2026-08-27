@@ -12,6 +12,7 @@ Serve over HTTPS (geolocation requires it), e.g. `npx serve .` on LAN + phone, o
 - First Place sets the origin. Menu → Set X axis, then Mark/Place along your fence.
 - Keep marking to draw a line; **Close** makes it a polygon, **Done** finishes (one point = marker). Features auto-name.. Features auto-name; layers via ☰..
 - Drag to pan, pinch/wheel to zoom, double-tap to centre on me.
+- Tap any point to rename, re-mark it (stand there again), delete it, or move the feature to another layer.
 - ☰: pick layer, new/hide layer, undo, export/import GeoJSON (WGS84 — opens in QGIS/Google Earth).
 
 `?sim` in the URL fakes GPS with arrow keys for desktop testing. `node test.mjs` checks the geometry.

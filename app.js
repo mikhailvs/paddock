@@ -12,6 +12,7 @@ let me = null;          // latest raw fix
 let acq = null;         // acquisition in progress: {fixes:[]}
 let draft = null;       // feature being drawn: {type:'line'|'poly'|'point', coords:[{lat,lon,acc}]}
 let pendingAxis = false;
+let remark = null;      // {f, k}: next Place replaces vertex k of feature f
 let wake;
 
 // ---------- geolocation: warm while visible, paused when hidden ----------
@@ -55,6 +56,7 @@ function place() {
   navigator.vibrate?.(60);
   if (!S.origin) { S.origin = { lat: f.lat, lon: f.lon, bearing: 90 }; save(); return draw(); }
   if (pendingAxis) { S.origin.bearing = bearing(S.origin, f); pendingAxis = false; save(); return draw(); }
+  if (remark) { remark.f.coords[remark.k] = { lat: f.lat, lon: f.lon, acc: f.acc }; remark = null; save(); return draw(); }
   if (!draft) draft = { type: 'line', coords: [] };
   draft.coords.push({ lat: f.lat, lon: f.lon, acc: f.acc });
   draw();
@@ -72,7 +74,7 @@ const sheet = $('sheet'), box = sheet.firstElementChild;
 sheet.onclick = e => { if (e.target === sheet) sheet.classList.remove('open'); };
 function open(items) { // [label, fn, cls]
   box.innerHTML = '';
-  for (const [l, fn, cls] of items) { const b = document.createElement('button'); b.textContent = l; b.className = cls || ''; b.onclick = () => { sheet.classList.remove('open'); fn?.(); save(); draw(); }; box.append(b); }
+  for (const it of items) { if (it instanceof Node) { box.append(it); continue; } const [l, fn, cls] = it; const b = document.createElement('button'); b.textContent = l; b.className = cls || ''; b.onclick = () => { sheet.classList.remove('open'); fn?.(); save(); draw(); }; box.append(b); }
   sheet.classList.add('open');
 }
 const confirmSheet = (q, fn) => open([[q, fn, 'danger wide'], ['Keep', null, 'wide']]);
@@ -116,8 +118,25 @@ function importGeo() {
 
 // ---------- pan / zoom ----------
 const ptrs = new Map(); let lastD = 0;
-C.onpointerdown = e => { ptrs.set(e.pointerId, e); C.setPointerCapture(e.pointerId); };
-C.onpointerup = C.onpointercancel = e => { ptrs.delete(e.pointerId); lastD = 0; };
+let down;
+C.onpointerdown = e => { ptrs.set(e.pointerId, e); C.setPointerCapture(e.pointerId); down = [e.clientX, e.clientY]; };
+C.onpointerup = C.onpointercancel = e => { ptrs.delete(e.pointerId); lastD = 0; if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) hit(e.clientX, e.clientY); down = null; };
+function hit(x, y) { // nearest vertex within 28px → edit sheet
+  let best = null, bd = 28;
+  for (const l of S.layers) if (l.visible) for (const f of l.features) f.coords.forEach((c, k) => { const [px, py] = Ppx(L(c)); const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = { l, f, k }; } });
+  if (best) editSheet(best);
+}
+function editSheet({ l, f, k }) {
+  const name = Object.assign(document.createElement('input'), { value: f.name, className: 'wide' });
+  name.onchange = () => { f.name = name.value; save(); draw(); };
+  open([
+    name,
+    [`Re-mark${f.type === 'point' ? '' : ' point ' + (k + 1)}: stand there, tap Mark`, () => remark = { f, k }, 'wide'],
+    ...(f.type === 'point' ? [] : [[`Delete point ${k + 1}`, () => f.coords.splice(k, 1), 'danger']]),
+    [`Delete ${f.name}`, () => l.features.splice(l.features.indexOf(f), 1), f.type === 'point' ? 'danger wide' : 'danger'],
+    ...S.layers.filter(o => o !== l).map(o => [`Move to ${o.name}`, () => { l.features.splice(l.features.indexOf(f), 1); o.features.push(f); }]),
+  ]);
+}
 C.onpointermove = e => {
   if (!ptrs.has(e.pointerId)) return; const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, e);
   follow = false;
@@ -129,11 +148,12 @@ C.onwheel = e => { view.scale *= e.deltaY < 0 ? 1.15 : 1 / 1.15; draw(); };
 C.ondblclick = () => { follow = true; draw(); };
 
 // ---------- render ----------
+const Ppx = p => [innerWidth / 2 + (p.x - view.x) * view.scale, innerHeight / 2 - (p.y - view.y) * view.scale];
 function draw() {
   const dpr = devicePixelRatio || 1;
   if (C.width !== innerWidth * dpr) { C.width = innerWidth * dpr; C.height = innerHeight * dpr; }
   X.setTransform(dpr, 0, 0, dpr, 0, 0); const W = innerWidth, H = innerHeight;
-  const P = p => [W / 2 + (p.x - view.x) * view.scale, H / 2 - (p.y - view.y) * view.scale];
+  const P = Ppx;
   if (follow && me) { const p = L(me); view.x = p.x; view.y = p.y; }
   X.clearRect(0, 0, W, H);
   // grid
@@ -172,6 +192,7 @@ function draw() {
     if (me && pts.length) { const a = L(me), b = pts.at(-1); hud += ` · ${fmt(Math.hypot(a.x - b.x, a.y - b.y))} from last`; }
   } else if (!S.origin) hud = 'Stand at origin, tap Mark';
   else if (pendingAxis) hud = 'Walk along X axis, tap Mark';
+  else if (remark) hud = `Stand at point ${remark.k + 1}, tap Mark`;
   $('readout').textContent = saveFailed || hud; $('readout').style.color = saveFailed ? '#d00' : '';
   $('pos').textContent = me ? (S.origin ? (p => `${p.x.toFixed(0)} E  ${p.y.toFixed(0)} N`)(L(me)) : 'fix ok') + ` ±${me.acc.toFixed(0)}` : 'no fix';
 }
