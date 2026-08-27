@@ -14,6 +14,9 @@
   #sheet>div{background:#fff;width:100%;padding:8px;display:grid;grid-template-columns:1fr 1fr;gap:8px;max-height:80vh;overflow:auto}
   #sheet button{min-height:80px}
   #sheet button.danger{border-color:#d00;color:#d00}
+  #sheet button.swatch{grid-column:span 1;min-height:64px;border-width:4px}
+  #sheet>div{grid-template-columns:repeat(4,1fr)}
+  #sheet button:not(.swatch):not(.wide){grid-column:span 2}
   #sheet button.wide,#sheet input{grid-column:1/-1}
   #sheet input{min-height:64px;font:inherit;font-size:20px;font-weight:700;border:2px solid #000;border-radius:8px;padding:0 12px}
   button:disabled{opacity:.3}
@@ -27,6 +30,7 @@
   <button id="cancel" hidden>✕</button>
   <button id="close" disabled>Close</button>
   <button id="done" disabled>Done</button>
+  <button id="style" style="flex:0 0 56px;border-width:3px;border-color:#06f" title="style"></button>
   <button id="menu" style="flex:0 0 72px">☰</button>
 </div>
 <div id="sheet"><div></div></div>
