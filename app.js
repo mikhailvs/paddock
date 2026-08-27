@@ -153,10 +153,20 @@ C.onpointerdown = e => {
 };
 C.onpointerup = C.onpointercancel = e => {
   clearTimeout(press); ptrs.delete(e.pointerId); lastD = 0;
-  if (drag) { moveTo(drag, e.clientX, e.clientY); drag = null; save(); draw(); down = null; return; }
+  if (drag) { moveTo(drag, e.clientX, e.clientY); drag = null; snapped = null; save(); draw(); down = null; return; }
   if (!ptrs.size) { if (!multi && down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) hit(e.clientX, e.clientY); multi = false; } down = null;
 };
-const moveTo = ({ f, k }, x, y) => { f.coords[k] = { ...fromLocal(view.x + (x - innerWidth / 2) / view.scale, view.y - (y - innerHeight / 2) / view.scale, S.origin), acc: 0, adj: true }; areaCache = new Map(); };
+let snapped = null; // px of current snap target, for the ring
+function snap(d, x, y) { // gentle: other vertices within 20px, else nearest point on any other segment within 12px
+  let best = null, bd = 20;
+  const feats = S.layers.filter(l => l.visible).flatMap(l => l.features);
+  for (const f of feats) f.coords.forEach((c, k) => { if (f === d.f && k === d.k) return; const [px, py] = Ppx(L(c)); const dd = Math.hypot(px - x, py - y); if (dd < bd) { bd = dd; best = [px, py]; } });
+  if (best) return best;
+  bd = 12;
+  for (const f of feats) if (f.type !== 'point') { const P = f.coords.map(c => Ppx(L(c))), n = P.length; for (let i = 0; i < (f.type === 'poly' ? n : n - 1); i++) { const j = (i + 1) % n; if (f === d.f && (i === d.k || j === d.k)) continue; const [ax, ay] = P[i], [bx, by] = P[j]; const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2 || 1))); const qx = ax + t * (bx - ax), qy = ay + t * (by - ay), dd = Math.hypot(qx - x, qy - y); if (dd < bd) { bd = dd; best = [qx, qy]; } } }
+  return best;
+}
+const moveTo = (d, x, y) => { snapped = snap(d, x, y); if (snapped) [x, y] = snapped; d.f.coords[d.k] = { ...fromLocal(view.x + (x - innerWidth / 2) / view.scale, view.y - (y - innerHeight / 2) / view.scale, S.origin), acc: 0, adj: true }; areaCache = new Map(); };
 function nearestVertex(x, y) {
   let best = null, bd = 28;
   for (const l of S.layers) if (l.visible) for (const f of l.features) f.coords.forEach((c, k) => { const [px, py] = Ppx(L(c)); const d = Math.hypot(px - x, py - y); if (d < bd) { bd = d; best = { l, f, k }; } });
@@ -245,6 +255,7 @@ function draw() {
   }
   if (draft && !draft.coords.length) draft = null;
   if (draft) path(draft.coords, false, S.style, false);
+  if (drag && snapped) { X.strokeStyle = '#06f'; X.lineWidth = 2; X.beginPath(); X.arc(snapped[0], snapped[1], 14, 0, 7); X.stroke(); }
   if (dimFrom) { const [x, y] = P(L(dimFrom)); X.strokeStyle = '#06f'; X.lineWidth = 2; X.beginPath(); X.arc(x, y, 12, 0, 7); X.stroke(); }
   $('close').disabled = !draft || draft.coords.length < 3; $('done').disabled = !draft;
   $('style').style.background = S.style.color; $('style').style.opacity = S.style.alpha;
