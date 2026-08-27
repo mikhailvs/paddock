@@ -18,7 +18,10 @@ S.style ||= { color: '#000', alpha: 1, size: 2 }; // active style, MS-Paint styl
 let wake;
 
 // ---------- geolocation: warm while visible, paused when hidden ----------
-const onFix = p => { if (me && p.timestamp === me.t) return; me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: p.timestamp }; if (acq) acq.fixes.push(me); draw(); };
+const recent = []; // rolling window of fixes, always on while visible — Mark uses what you already have
+const onFix = p => { if (me && p.timestamp === me.t) return; me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, t: p.timestamp }; recent.push(me); while (recent.length && me.t - recent[0].t > 15000) recent.shift(); if (acq) acq.fixes.push(me); draw(); };
+// fixes from the window that are consistent with standing where you are now
+const settled = () => { if (!me) return []; const k = Math.PI / 180 * 6371008.8, c = Math.cos(me.lat * Math.PI / 180); return recent.filter(f => Math.hypot((f.lat - me.lat) * k, (f.lon - me.lon) * k * c) <= Math.max(me.acc, 3)); };
 // watchPosition goes quiet when you stand still, so poll for fresh fixes while acquiring
 let poll; const pollOn = () => poll ??= setInterval(() => navigator.geolocation?.getCurrentPosition(onFix, () => {}, { enableHighAccuracy: true, maximumAge: 0, timeout: 900 }), 1000);
 const pollOff = () => { clearInterval(poll); poll = null; };
@@ -28,8 +31,8 @@ if (location.search.includes('sim')) { // desktop testing: arrow keys walk, nois
 } else {
   let w = null;
   const start = () => w ??= navigator.geolocation?.watchPosition(onFix, e => { geoErr = e.message; draw(); }, { enableHighAccuracy: true, maximumAge: 2000 });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { navigator.geolocation?.clearWatch(w); w = null; wake?.release(); pollOff(); } else { start(); if (acq) { wakeOn(); pollOn(); } } });
-  if (!navigator.geolocation) geoErr = 'no GPS in this browser'; start();
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { navigator.geolocation?.clearWatch(w); w = null; wake?.release(); pollOff(); } else { start(); pollOn(); if (acq) wakeOn(); } });
+  if (!navigator.geolocation) geoErr = 'no GPS in this browser'; start(); pollOn();
 }
 
 // ---------- helpers ----------
@@ -46,15 +49,16 @@ const toast = m => { $('readout').textContent = m; setTimeout(draw, 1500); };
 $('mark').onclick = async () => {
   if (acq) return place();
   if (!me) return toast('No GPS fix yet');
-  acq = { fixes: [me], t0: Date.now(), view: { ...view } }; if (!location.search.includes('sim')) pollOn(); view.scale = Math.max(view.scale, 20); follow = true;
+  const s = settled(); if (s.length >= 3) { acq = { fixes: s, view: { ...view } }; return place(); } // already settled here: one tap
+  acq = { fixes: [me], t0: Date.now(), view: { ...view } }; view.scale = Math.max(view.scale, 20); follow = true;
   $('mark').textContent = 'Place'; $('mark').classList.add('on'); $('cancel').hidden = false;
   wakeOn(); draw();
 };
 async function wakeOn() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
-function endAcq() { pollOff(); view.scale = acq.view.scale; acq = null; wake?.release(); wake = null; $('mark').textContent = 'Mark'; $('mark').classList.remove('on'); $('cancel').hidden = true; draw(); }
+function endAcq() { view.scale = acq.view.scale; acq = null; wake?.release(); wake = null; $('mark').textContent = 'Mark'; $('mark').classList.remove('on'); $('cancel').hidden = true; draw(); }
 $('cancel').onclick = endAcq;
 function place() {
-  if (acq.fixes.length < 3 && Date.now() - acq.t0 < 4000) return toast('Hold still a few seconds');
+  if (acq.fixes.length < 3 && acq.t0 && Date.now() - acq.t0 < 4000) return toast('Hold still a few seconds');
   const f = meanFix(acq.fixes); endAcq();
   navigator.vibrate?.(60);
   if (!S.origin) { S.origin = { lat: f.lat, lon: f.lon, bearing: 90 }; save(); return draw(); }
@@ -214,7 +218,7 @@ function draw() {
     X.fillStyle = '#06f'; X.beginPath(); X.arc(x, y, 6, 0, 7); X.fill();
   }
   // acquisition scatter + ring
-  let hud = layer().name;
+  const rdy = settled(); let hud = layer().name + (me && !acq ? ` · ${rdy.length >= 3 ? 'ready' : 'settling'} ±${fmt(rdy.length ? meanFix(rdy).acc : me.acc)}` : '');
   if (acq) {
     const m = meanFix(acq.fixes), [mx, my] = P(L(m));
     {
@@ -227,7 +231,7 @@ function draw() {
     const pts = draft.coords.map(L);
     hud = `${fmt(length(pts))}${pts.length > 2 ? ' · ' + fmtA(area(pts)) + ' if closed' : ''}`;
     if (me && pts.length) { const a = L(me), b = pts.at(-1); hud += ` · ${fmt(Math.hypot(a.x - b.x, a.y - b.y))} from last`; }
-  } else if (!S.origin) hud = 'Stand at origin, tap Mark';
+  } else if (!S.origin) hud = `Stand at origin, tap Mark${me ? ` · ${rdy.length >= 3 ? 'ready' : 'settling'}` : ''}`;
   else if (pendingAxis) hud = 'Walk along X axis, tap Mark';
   else if (remark) hud = `Stand at point ${remark.k + 1}, tap Mark`;
   else if (dimFrom) hud = 'Tap another point to measure';

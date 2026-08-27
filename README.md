@@ -6,7 +6,8 @@ Accuracy shown is `max(device-reported accuracy, observed scatter)` — a floor,
 
 Serve over HTTPS (geolocation requires it), e.g. `npx serve .` on LAN + phone, or any static host. Add to home screen for offline use.
 
-- **Mark** starts collecting GPS fixes; red dots show the scatter, the ring shrinks as the estimate settles. Tap **Place** when happy (needs ≥3 fixes), ✕ to abort.
+- GPS runs continuously; the HUD says **ready ±x** once you've stood still a few seconds. Then **Mark** places a point in one tap.
+- If you've just moved, Mark drops into settle view instead: red dots show the scatter, the ring shrinks. Tap **Place** when happy, ✕ to abort.
 - First Place sets the origin. Menu → Set X axis, then Mark/Place along your fence.
 - Keep marking to draw a line; **Close** makes it a polygon, **Done** finishes (one point = marker). Features auto-name.
 - ☰ → Units toggles metres/feet (and ha/acres).
