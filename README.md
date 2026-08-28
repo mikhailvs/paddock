@@ -10,6 +10,8 @@ Serve over HTTPS (geolocation requires it), e.g. `npx serve .` on LAN + phone, o
 - If you've just moved, Mark drops into settle view instead: red dots show the scatter, the ring shrinks. Tap **Place** when happy, ✕ to abort.
 - First Place sets the origin. Menu → Set X axis, then Mark/Place along your fence.
 - Keep marking to draw a line; **Close** makes it a polygon, **Done** finishes (one point = marker). Features auto-name.
+- **Boundary from plat** (☰): set the origin on a corner pin, then type the plat's sides (`N 42 15 30 E 312.40` per line, or `azimuth distance`) — the legal boundary is drawn exactly, with closure error reported. Plat vertices are squares.
+- **Calibrate** (☰): mark permanent things (corner pins, house corner) as control points ▲ in their edit sheet. Each session, stand on one, ☰ → Calibrate, tap it: today's GPS offset is applied to everything you mark. Turns ±3 m day-to-day drift into ~1 m repeatability; with RTK it's a sanity check.
 - ☰ → Units toggles metres/feet (and ha/acres).
 - Drag to pan, pinch/wheel to zoom, double-tap to centre on me.
 - **Long-press a point and drag** to adjust it by hand (it snaps gently to nearby points and lines; a blue ring shows when it's snapped), or type E/N in its edit sheet. Adjusted points are drawn hollow so you can tell them from stood-on ones.

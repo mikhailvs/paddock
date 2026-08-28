@@ -51,3 +51,23 @@ export function parseGGA(line) {
   return { lat: dm(f[2], f[3] === 'S'), lon: dm(f[4], f[5] === 'W'), alt: +f[9], q, sats: +f[7],
     acc: q === 4 ? 0.02 : q === 5 ? 0.3 : q === 2 ? 1 : q >= 1 ? 2.5 * hdop : Infinity };
 }
+// Plat traverse: one call per line, e.g. "N 42°15'30" E 312.40", "S 10 30 W 88.2", or "azimuth distance" ("123.5 312.4").
+// Returns [{az, d}] with az in degrees clockwise from north; distances in whatever unit the plat uses.
+export function parseTraverse(text) {
+  const out = [];
+  for (const raw of text.split('\n')) {
+    const s = raw.trim().replace(/[°'"′″]/g, ' ').replace(/\s+/g, ' '); if (!s) continue;
+    let m = s.match(/^([NS]) ?(\d+(?:\.\d+)?)(?: (\d+(?:\.\d+)?))?(?: (\d+(?:\.\d+)?))? ?([EW]) (\d+(?:\.\d+)?)/i);
+    if (m) { const ang = +m[2] + (+m[3] || 0) / 60 + (+m[4] || 0) / 3600, n = m[1].toUpperCase() === 'N', e = m[5].toUpperCase() === 'E';
+      out.push({ az: n ? (e ? ang : 360 - ang) : (e ? 180 - ang : 180 + ang), d: +m[6] }); continue; }
+    m = s.match(/^(\d+(?:\.\d+)?) (\d+(?:\.\d+)?)$/); if (m) { out.push({ az: +m[1], d: +m[2] }); continue; }
+    throw new Error('Cannot read line: ' + raw);
+  }
+  return out;
+}
+// Walk a traverse from (0,0) in a north-up frame → local points + closure error (distance back to start).
+export function traverse(legs) {
+  const pts = [{ x: 0, y: 0 }]; let x = 0, y = 0;
+  for (const { az, d } of legs) { const a = az * Math.PI / 180; x += d * Math.sin(a); y += d * Math.cos(a); pts.push({ x, y }); }
+  const last = pts.pop(); return { pts, closure: Math.hypot(last.x, last.y) };
+}

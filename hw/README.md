@@ -15,3 +15,6 @@ Why: iOS only feeds MFi receivers to Safari, and an https page can't talk to LAN
 4.  The HUD shows `RTK`, `FLOAT` or `GPS` and the receiver's accuracy.
 
 Data lives per origin: the http://paddock.local copy and the GitHub Pages copy have separate storage — move with Export/Import GeoJSON.
+
+## base/ — configure the ArduSimple base from Linux
+`hw/base/f9p_base.py` (pyubx2): `survey` runs survey-in and prints the mean; `fixed LAT LON HGT` writes that position to flash so the base is identical on every power-up. Tie the grid to a corner pin afterwards by marking the pin with the rover and setting it as the origin / a control point. Re-run `fixed` only if the antenna physically moves.

@@ -27,3 +27,10 @@ eq(parseGGA('$GPGGA,1,3000.0,S,05000.0,W,1,5,2.0,10,M,,M,,*00').lat, -30, 1e-9, 
 if (parseGGA('$GNRMC,1,A,4807.038,N,01131.000,E,0,0,1,,,*00') !== null) throw new Error('rmc should be null');
 if (parseGGA('$GNGGA,1,,,,,0,0,,,M,,M,,*00') !== null) throw new Error('no fix should be null');
 console.log('ok gga');
+import { parseTraverse, traverse } from './geo.js';
+const legs = parseTraverse(`N 0 0 0 E 100\nS 90 0 0 E 50\nS 0 0 0 W 100\nN 90 W 50`);
+eq(legs[1].az, 90, 1e-9, 'S90E = 90'); eq(legs[2].az, 180, 1e-9, 'S0W = 180'); eq(legs[3].az, 270, 1e-9, 'N90W = 270');
+const t = traverse(legs); eq(t.pts.length, 4, 0, '4 corners'); eq(t.closure, 0, 1e-9, 'closes'); eq(t.pts[2].x, 50, 1e-9, 'corner x'); eq(t.pts[2].y, 100, 1e-9, 'corner y');
+eq(parseTraverse('N42°15\'30" E 312.40')[0].az, 42.258333, 1e-6, 'dms'); eq(parseTraverse('123.5 312.4')[0].az, 123.5, 1e-9, 'azimuth form');
+eq(traverse(parseTraverse('N 0 E 100\nS 0 W 90')).closure, 10, 1e-9, 'closure error');
+console.log('ok traverse');
