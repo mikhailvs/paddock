@@ -6,7 +6,8 @@
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#fff;font:16px system-ui;touch-action:none;-webkit-user-select:none;user-select:none}
   canvas{display:block;width:100vw;height:100vh}
-  #hud{position:fixed;top:0;left:0;right:0;padding:8px 12px;background:#fff;border-bottom:2px solid #000;display:flex;gap:12px;align-items:center;font-weight:600;font-variant-numeric:tabular-nums}
+  #hud{position:fixed;top:0;left:0;right:0;padding:8px 10px;background:#fff;border-bottom:2px solid #000;display:flex;gap:10px;align-items:center;font-weight:600;font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
+  #hud span{overflow:hidden;text-overflow:ellipsis}
   #bar{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;padding:8px;background:#fff;border-top:2px solid #000}
   button{flex:1;min-height:72px;font:inherit;font-weight:700;font-size:20px;border:2px solid #000;background:#fff;border-radius:8px}
   #sheet{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:flex-end}
